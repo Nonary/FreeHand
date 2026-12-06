@@ -408,7 +408,7 @@ def test_model_sees_limit_and_full_pool_does_not_keep_rejected_work(tmp_path):
     assert worker_names == ["a", "revised b"]
 
 
-def test_parent_footer_counts_live_and_saved_worker_usage(tmp_path):
+def test_parent_footer_counts_live_and_saved_worker_usage(tmp_path, monkeypatch):
     from freehand import ui
 
     active = []
@@ -419,13 +419,24 @@ def test_parent_footer_counts_live_and_saved_worker_usage(tmp_path):
             return [say("worker result")]
         if not mail(req):
             return [call("spawn_agent", 1, task_name="a", message="a"), call("wait_agent", 2)]
-        active.append(subject.session_usage())
+        active.append((subject.session_usage(), ui.footer_parts(subject)[1]))
         return [say("done")]
 
     srv = FakeResponses([respond] * 4)
     try:
         root = make_session(tmp_path, srv.url, subagents=True)
         agent_type = load_runtime(root).Agent
+        account = agent_type.account
+
+        def account_with_distinct_performance(agent, response):
+            usage = dict(response["usage"])
+            is_worker = agent.h != root
+            usage["input_tokens_details"] = {"cached_tokens": 0 if is_worker else usage["input_tokens"] // 4}
+            if is_worker:
+                usage["output_tokens"] = 500
+            account(agent, {**response, "usage": usage, "_latency_s": 0.5 if is_worker else 2})
+
+        monkeypatch.setattr(agent_type, "account", account_with_distinct_performance)
         subject = agent_type(root)
         assert subject.run() == 0
     finally:
@@ -434,9 +445,12 @@ def test_parent_footer_counts_live_and_saved_worker_usage(tmp_path):
     child, = list((root / "workers").iterdir())
     worker_meta = meta(child)
     totals = subject.session_usage()
-    assert active[0]["model_calls"] == 2
-    assert active[0]["input_tokens"] == 1000 + worker_meta["input_tokens"]
-    assert worker_meta["cost_usd"] < active[0]["cost_usd"] < totals["cost_usd"]
+    (live, live_footer), = active
+    assert live["model_calls"] == 2
+    assert live["input_tokens"] == 1000 + worker_meta["input_tokens"]
+    assert worker_meta["cost_usd"] < live["cost_usd"] < totals["cost_usd"]
+    assert ui.token_totals(live) in live_footer
+    assert "cache 25%" in live_footer and "25.0 tok/s" in live_footer
     for field in ("input_tokens", "cached_tokens", "output_tokens", "model_calls"):
         assert totals[field] == parent[field] + worker_meta[field]
     assert totals["cost_usd"] == pytest.approx(parent["cost_usd"] + worker_meta["cost_usd"], abs=1e-6)
@@ -446,6 +460,7 @@ def test_parent_footer_counts_live_and_saved_worker_usage(tmp_path):
 
     resumed = agent_type(root)
     assert resumed.start() and resumed.session_usage() == totals
+    assert "cache 25%" in ui.footer_parts(resumed)[1] and "25.0 tok/s" in ui.footer_parts(resumed)[1]
     parent.pop("subagent_usage")
     (root / ".state" / "meta.json").write_text(json.dumps(parent), encoding="utf-8")
     legacy = agent_type(root)

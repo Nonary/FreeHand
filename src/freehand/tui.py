@@ -1328,9 +1328,8 @@ class InputArea:
         return [("class:dim", "? for shortcuts")]
 
     def _footer(self) -> Fragments:
-        """The model and a hint on the left; context and cost on the right. A row too short for all of it first
-        shortens the bar first (a percentage stays), then drops optional details and the hint before the
-        session totals and cost. Something just said (a flash) takes the hint's place and is never given up. While a
+        """Keep parent cache and speed visible when the latest request's counts and window no longer fit.
+        The bar shrinks to a percentage, and flashes keep their place even in a narrow terminal. While a
         slam plays the bar is up on the stage, so its place here stays empty."""
         width = self._width()
         model, level, tail = self.host.footer_parts()
@@ -1341,6 +1340,7 @@ class InputArea:
         cost = [t for t in pieces if "$" in t]
         box = [t for t in pieces if "$" not in t]
         totals = [t for t in box if t.startswith("total ")]
+        performance = [t for t in box if t.startswith("cache ") or t.endswith(" tok/s")]
         size = lambda frags: sum(get_cwidth(t) for _, t in frags)            # noqa: E731
         nominal = meter.bar_width(width, self.bar_kind) if level is not None and self.bar_kind != "percent" else 0
 
@@ -1357,15 +1357,15 @@ class InputArea:
             left: Fragments = [("class:dim", "  " + model)] + ([("", "   ")] + hint if with_hint else [])
             return left, right, n, label
 
-        options = (
-            (True, True, True, True), (False, True, True, True),
-            (False, True, flash, True), (False, False, flash, True),
-            (False, False, flash, False))
-        layouts = [(bar, price, hint_on, box if details_on else [])
-                   for bar, price, hint_on, details_on in options]
+        layouts = [(True, True, True, box), (False, True, True, box)]
+        if performance:
+            metrics = ["  ".join(performance)]
+            compact = totals + metrics
+            layouts.extend(((False, True, True, compact), (False, True, flash, compact),
+                            (False, True, flash, metrics)))
         if totals:
-            # Drop latest-request details and decorative elements before the session totals.
-            layouts[2:2] = [(False, True, True, totals), (False, True, flash, totals)]
+            layouts.extend(((False, True, True, totals), (False, True, flash, totals)))
+        layouts.extend(((False, True, flash, box), (False, False, flash, box), (False, False, flash, [])))
         for bar, with_cost, with_hint, details in layouts:
             left, right, n, label = build(nominal if bar else 0, with_cost, with_hint, details)
             over = size(left) + size(right) + 2 - width

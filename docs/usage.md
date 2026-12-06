@@ -59,7 +59,9 @@ The conversation scrolls up: your messages, the model's replies as rendered Mark
 ("Read 2 files, ran 3 shell commands"), and a line whenever the model edits its own context. A command that failed
 stays under that line with how it ended and the end of its output; Ctrl-O shows every command with all of its output.
 While the model works, a line above the input names the command that is running and for how long. Below sit the
-input and a footer with the model, context use and cost.
+input and a footer with the model, context use and cost. The footer’s cache percentage is for the main
+agent’s latest request, and its tokens per second use only the main agent’s model calls. Session token
+totals and cost include subagents.
 
 | Key | What it does |
 |---|---|

@@ -231,7 +231,7 @@ def context_share(agent: Agent) -> float | None:
 
 
 def footer_parts(agent: Agent) -> tuple[str, str]:
-    """The footer around its context bar: model and effort before it, session totals after."""
+    """Show parent performance alongside the combined usage totals."""
     m, cfg = agent.meta, agent.cfg
     totals = agent.session_usage()
     after = [token_totals(totals)]
@@ -239,8 +239,8 @@ def footer_parts(agent: Agent) -> tuple[str, str]:
         inp, out = usage["input"], usage["output"]
         cache = f"{usage['cached'] / inp:.0%}" if inp else "—"
         window = kfmt(cfg["context_window"]) if cfg.get("context_window") else "—"
-        after.append(f"in {kfmt(inp)}  out {kfmt(out)}  window {window}  cache {cache}")
-    # Weight each request by its duration, without counting time spent between model calls.
+        after.extend((f"in {kfmt(inp)}  out {kfmt(out)}  window {window}", f"cache {cache}"))
+    # Use only the parent's model-call time and output, not worker usage or session wall time.
     if (seconds := m.get("model_latency_s", 0)) > 0 and m["output_tokens"] > 0:
         after.append(f"{m['output_tokens'] / seconds:.1f} tok/s")
     after.append(cost_text(agent, long=False, usage=totals))

@@ -249,10 +249,23 @@ def input_area(columns, footer, busy=False, commands=None):
 
 def test_footer_keeps_session_totals_when_latest_request_details_do_not_fit():
     parts = ("gpt-6.1-sol · high", 0.42,
-             "total 24.2K in 690 out · in 800  out 100  window 272.0K  cache 25% · ≈$1.23")
+             "total 24.2K in 690 out · in 800  out 100  window 272.0K · ≈$1.23")
     shown = plain(input_area(60, parts)._footer())
     assert "42% context" in shown and "total 24.2K in 690 out" in shown and "≈$1.23" in shown
     assert "window" not in shown and get_cwidth(shown) <= 60
+
+
+def test_footer_keeps_parent_performance_without_the_full_request_details():
+    parts = ("gpt-6.2-sol · ultra · ultrafast", 0.42,
+             "total 24.2K in 690 out · in 800  out 100  window 272.0K · cache 25% · 35.0 tok/s · ≈$1.23")
+    for width in (60, 80):
+        area = input_area(width, parts)
+        area.bar_kind = "percent"
+        shown = plain(area._footer())
+        assert "42% context" in shown and "cache 25%" in shown and "35.0 tok/s" in shown
+        assert "≈$1.23" in shown and "window" not in shown and get_cwidth(shown) <= width
+        if width == 80:
+            assert "total 24.2K in 690 out" in shown
 
 
 def test_the_footer_gives_up_the_least_important_first_as_the_terminal_narrows():

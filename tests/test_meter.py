@@ -129,4 +129,4 @@ def test_latest_request_usage_in_footer(tmp_path):
     app.agent.account({'usage': {'input_tokens': 800, 'output_tokens': 100,
                                  'input_tokens_details': {'cached_tokens': 200}}, '_latency_s': 2})
     app.agent.cfg['context_window'] = 272000
-    assert 'in 800  out 100  window 272.0K  cache 25% · 50.0 tok/s' in app.footer_parts()[2]
+    assert 'in 800  out 100  window 272.0K · cache 25% · 50.0 tok/s' in app.footer_parts()[2]

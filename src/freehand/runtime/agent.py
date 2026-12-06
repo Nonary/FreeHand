@@ -1390,22 +1390,33 @@ class Agent:
         self.journal(kind, **fields)
         self.observe(kind, **fields)
 
-    def compact_context(self, *, force: bool = False) -> bool:
+    def compact_now(self) -> bool:
+        """Summarize between turns without changing the automatic compaction setting."""
+        with self._session_lock():
+            self._check_cancel()
+            self.sync()
+            self.load_transcript_if_edited(when="between turns")
+            return self.compact_context(manual=True)
+
+    def compact_context(self, *, force: bool = False, manual: bool = False) -> bool:
         opts = _compaction.settings(self.cfg)
-        if not opts["enabled"]:
+        if not (manual or opts["enabled"]):
             return False
         before = _compaction.context_tokens(self)
         limit = _compaction.threshold(self.cfg, opts)
-        if not force and (limit is None or before <= limit):
+        if not (force or manual) and (limit is None or before <= limit):
             return False
         prepared = _compaction.prepare(self.items, opts["keep_recent_tokens"])
         if prepared is None:
+            if manual:
+                self.compaction_event("compaction_failed", error="no older history can be safely summarized")
             return False
+        reason = "manual" if manual else "overflow" if force else "threshold"
         self._check_cancel()
         original, original_cfg = self.items, self.cfg
         last_context, context_est = self.meta["last_context_tokens"], self.context_est
         original_sha = self.transcript_sha
-        self.observe("compaction_start", tokens_before=before, reason="overflow" if force else "threshold")
+        self.observe("compaction_start", tokens_before=before, reason=reason)
         summary = ""
         try:
             self._compacting = True
@@ -1480,7 +1491,7 @@ class Agent:
         self.save_meta()
         self.compaction_event("compaction", tokens_before=before, estimated_tokens_after=self.context_est,
                               old_items=len(original), new_items=len(replacement), archive=str(archive),
-                              reason="overflow" if force else "threshold")
+                              reason=reason)
         return True
 
     # ---- tools ------------------------------------------------------------------------------------------------------ #

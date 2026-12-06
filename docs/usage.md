@@ -94,6 +94,8 @@ sharing.
 | `/resume` keys | Ctrl-A every folder's sessions, Ctrl-R rename, Ctrl-D delete (to `~/.freehand/trash`) |
 | `/init`, `/review` | ask the model to write an AGENTS.md for this repository, or to review the uncommitted changes |
 | `/context` | open the model's editable transcript in `$EDITOR` |
+| `/compact` | summarize older context now, even when automatic compaction is off |
+| `/autocompact` | show or change automatic compaction settings |
 | `/skills` | the skills this folder's sessions are told about |
 | `/diff` | what the files changed since your last message (`/diff all`: the whole session; `/diff PATH` for one) |
 | `/undo` | restore the files to before one of your messages, one turn at a time |
@@ -371,6 +373,14 @@ then goes with the command's output, as before. `"mid_turn_steering": false` in 
 `true` turns it on for a gateway that supports it; headless runs never use it.
 
 ### Optional fixed-threshold context compaction
+
+In the terminal, `/compact` summarizes older context without sending a new chat message or changing whether
+future compaction is automatic. It keeps recent context, archives the original transcript, and can be stopped
+with Esc. `/autocompact` shows the effective settings for the current model. Use `/autocompact on` or
+`/autocompact off` to toggle it. Use `/autocompact threshold N` to set a token threshold (or `threshold auto`
+to use the model window minus the reserve), `/autocompact reserve N` for headroom, or `/autocompact keep N`
+for how many recent tokens to retain. Changes apply to this conversation and to new conversations by default;
+per-model overrides set in JSON still take precedence over these token budgets.
 
 By default, the model decides what to keep by editing its own transcript. To enable automatic rolling summaries,
 open **Settings → Context** in the browser or desktop app: turn on **Summarize automatically**, set where it

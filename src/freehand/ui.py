@@ -42,6 +42,7 @@ from rich.text import Text
 from freehand import (__version__, brand, cli, connections, export, hooks, inputs, meter, session, style, tui,
                       usercommands)
 from freehand.runtime import auth, providers
+from freehand.runtime import compaction
 from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_mime, image_part, plan_signs
 from freehand.snapshots import SnapshotConflict, SnapshotError, Snapshots
 from freehand.terminal_theme import TerminalTheme
@@ -55,6 +56,8 @@ COMMAND_GROUPS = [
         "/copy": "copy the model's last reply (/copy 2: the one before it; /copy code: a code block in it)",
         "/fork": "copy this conversation into a new session and go on there (also /branch)",
         "/context": "open the model's editable transcript in $EDITOR",
+        "/compact": "summarize older context now, without changing automatic compaction",
+        "/autocompact": "show or change automatic compaction settings (/autocompact on or off)",
         "/thinking": "show the model's reasoning summaries (full) or leave them out",
         "/export": "save this session as a web page (or Markdown: /export notes.md)",
     }),
@@ -1305,6 +1308,9 @@ class Interactive:
             self._said += (data.get("data") or {}).get("delta", "")
         elif kind in ("retry", "transport_fallback", "compaction_start", "compaction", "compaction_failed"):
             self._said = ""                               # the call streams the whole reply again
+        if kind == "compaction" and (window := self.agent.cfg.get("context_window")):
+            share = min(1.0, data["estimated_tokens_after"] / window)
+            self.context_estimate = (share, self.agent.meta.get("last_context_tokens"))
         with self.hold_lock:
             if kind == "transcript_edit" and self.held is None and self.context_edited(data):
                 return
@@ -2007,6 +2013,60 @@ class Interactive:
         return status in ("replied", "done")
 
     # ---- commands --------------------------------------------------------------------------------------------------- #
+    def start_compaction(self) -> None:
+        self.agent.reset_cancel()
+        self.busy, self.stopping, self.quit_requested = True, False, False
+        self.turn_t0 = time.time()
+        self.renderer.stream_chars = 0
+
+        def work() -> None:
+            try:
+                self.agent.compact_now()
+            except Cancelled:
+                self.say("Context compaction cancelled.", "dim")
+            except (SessionBusy, OSError, RuntimeError, ValueError) as exc:
+                self.say(f"Could not compact context: {exc}", "err")
+            finally:
+                self.wait_stage(cut=True)
+                with self.queue_lock:
+                    self.return_pending()
+                    self.renderer.spinner.stop()
+                    self.busy = self.stopping = False
+                self.refresh()
+
+        self.worker = threading.Thread(target=work, name="freehand-compact", daemon=True)
+        self.worker.start()
+
+    def autocompact(self, arg: str) -> None:
+        cfg = self.agent.cfg
+        if arg:
+            opts = dict(compaction.validate(cfg.get("compaction")))
+            setting, _, value = arg.partition(" ")
+            budgets = {"threshold": "threshold_tokens", "reserve": "reserve_tokens", "keep": "keep_recent_tokens"}
+            if arg in ("on", "off"):
+                opts["enabled"] = arg == "on"
+            elif setting in budgets and value.strip():
+                try:
+                    opts[budgets[setting]] = None if setting == "threshold" and value.strip() == "auto" else int(value)
+                    compaction.validate(opts)
+                except ValueError:
+                    self.say("Use a positive token count for threshold (or auto), and a non-negative count "
+                             "for reserve or keep.", "err")
+                    return
+            else:
+                self.say("Usage: /autocompact [on|off|threshold N|threshold auto|reserve N|keep N]", "err")
+                return
+            session.save_setting("compaction", opts)
+            self.set_session_config("compaction", opts)
+        opts = compaction.settings(cfg)
+        limit = compaction.threshold(cfg, opts)
+        threshold = f"{limit:,} tokens" if limit is not None else "unset (no known model window)"
+        state = "on" if opts["enabled"] else "off"
+        self.say(f"Auto-compaction: {state} · effective threshold: {threshold} · reserve: {opts['reserve_tokens']:,} "
+                 f"· keep recent: {opts['keep_recent_tokens']:,} tokens")
+        if not arg:
+            self.say("/autocompact on|off · threshold N|auto · reserve N · keep N", "dim")
+
     def set_session_config(self, key: str, value: Any) -> None:
         self.agent.cfg[key] = value
         path = self.dir / "config.json"
@@ -2466,6 +2526,13 @@ class Interactive:
             self.fork()
         elif cmd == "/status":
             self.status()
+        elif cmd == "/compact":
+            if arg:
+                self.say("Usage: /compact", "err")
+            else:
+                self.start_compaction()
+        elif cmd == "/autocompact":
+            self.autocompact(arg)
         elif cmd == "/context":
             editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
             path = self.dir / "transcript.json"

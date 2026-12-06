@@ -44,7 +44,7 @@ def test_other_providers_do_not_take_the_responses_tier():
 
 @pytest.mark.parametrize("auth", ["api_key", "chatgpt"])
 @pytest.mark.parametrize("transport", ["http", "websocket", "fallback"])
-@pytest.mark.parametrize("tier", [None, "priority"])
+@pytest.mark.parametrize("tier", [None, "priority", "ultrafast"])
 def test_tier_reaches_the_wire_with_either_credential(tmp_path, monkeypatch, auth, transport, tier):
     if transport == "http":
         srv = FakeResponses([[say("ok")]])
@@ -155,3 +155,45 @@ def test_invalid_tiers_fail_before_saving(client, tier, override):
 def test_future_tier_name_is_not_rewritten(client):
     assert wb.post(client, "advanced", values={"service_tier": "future-tier"})[0] == 200
     assert session.new_config(client.hub.cwd, interactive=False)["service_tier"] == "future-tier"
+
+
+def test_terminal_speed_commands(client):
+    from freehand.ui import Interactive
+
+    add(client, config={"provider": "openai-responses", "model": "custom", "service_tier": "priority"},
+        default=True)
+    controller = client.hub.controller(wb.create(client))
+    terminal = Interactive.__new__(Interactive)
+    terminal.dir, terminal.agent = controller.dir, controller.agent
+    notices = []
+    terminal.say = notices.append
+    # An older session can already have the rejected literal tier saved.
+    terminal.set_session_config("service_tier", "fast")
+    for command, tier, label in [("/fast", "priority", "Fast"), ("/fast", "default", "Standard"),
+                                 ("/ultrafast", "ultrafast", "Ultrafast"), ("/ultrafast", "default", "Standard"),
+                                 ("/fast", "priority", "Fast"),
+                                 ("/standard", "default", "Standard")]:
+        terminal.command(command)
+        assert controller.agent.cfg["service_tier"] == tier
+        assert json.loads((controller.dir / "config.json").read_text())["service_tier"] == tier
+        assert controller.agent.provider.body(controller.agent, plan=True)["service_tier"] == tier
+        assert notices[-1] == f"Requested processing speed: {label}"
+    fresh = client.hub.controller(wb.create(client))
+    assert fresh.agent.cfg["service_tier"] == "priority"
+
+
+def test_web_speed_commands_queue_and_toggle(client):
+    add(client, config={"provider": "openai-responses", "model": "custom"}, default=True)
+    controller = client.hub.controller(wb.create(client))
+    controller.configure("speed", "fast")
+    assert controller.state()["service_tier"] == "priority"
+    controller.busy = True
+    for speed, tier in [("fast", "default"), ("fast", "priority"), ("ultrafast", "ultrafast")]:
+        controller.configure("speed", speed)
+        state = controller.state()
+        assert state["service_tier"] == "priority" and state["pending"]["service_tier"] == tier
+    controller.busy = False
+    assert controller.apply_pending() is None
+    assert controller.state()["service_tier"] == "ultrafast"
+    assert json.loads((controller.dir / "config.json").read_text())["service_tier"] == "ultrafast"
+    assert "service_tier" not in session.read_settings()

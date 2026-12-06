@@ -1329,8 +1329,8 @@ class InputArea:
 
     def _footer(self) -> Fragments:
         """The model and a hint on the left; context and cost on the right. A row too short for all of it first
-        shortens the bar, then gives things up in this order: the bar (a percentage stays), the cost, the hint, the
-        rest of the right side. Something just said (a flash) takes the hint's place and is never given up. While a
+        shortens the bar first (a percentage stays), then drops optional details and the hint before the
+        session totals and cost. Something just said (a flash) takes the hint's place and is never given up. While a
         slam plays the bar is up on the stage, so its place here stays empty."""
         width = self._width()
         model, level, tail = self.host.footer_parts()
@@ -1342,7 +1342,7 @@ class InputArea:
         box = [t for t in pieces if "$" not in t]
         totals = [t for t in box if t.startswith("total ")]
         size = lambda frags: sum(get_cwidth(t) for _, t in frags)            # noqa: E731
-        nominal = meter.bar_width(width, self.bar_kind) if level is not None else 0
+        nominal = meter.bar_width(width, self.bar_kind) if level is not None and self.bar_kind != "percent" else 0
 
         def build(n: int, with_cost: bool, with_hint: bool,
                   details: list[str]) -> tuple[Fragments, Fragments, int, str]:
@@ -1359,7 +1359,7 @@ class InputArea:
 
         options = (
             (True, True, True, True), (False, True, True, True),
-            (False, False, True, True), (False, False, flash, True),
+            (False, True, flash, True), (False, False, flash, True),
             (False, False, flash, False))
         layouts = [(bar, price, hint_on, box if details_on else [])
                    for bar, price, hint_on, details_on in options]
@@ -1372,7 +1372,7 @@ class InputArea:
             if over > 0 and n - over >= BAR_MIN:
                 left, right, n, label = build(n - over, with_cost, with_hint, details)
                 over = 0
-            if over > 0 and totals and details == totals and not with_hint and size(right) <= width:
+            if over > 0 and not with_hint and with_cost and details and size(right) <= width:
                 room = width - size(right) - 2
                 left = [("class:dim", "  " + fit(model, room - 2))] if room > 2 else []
                 break
@@ -1386,7 +1386,8 @@ class InputArea:
     def _stage(self) -> Fragments:
         if not self.slam:
             return []
-        rows = meter.stage(self.slam, self._width(), self.host.palette, self.bar_origin, kind=self.bar_kind)
+        kind = "wide" if self.bar_kind == "percent" else self.bar_kind
+        rows = meter.stage(self.slam, self._width(), self.host.palette, self.bar_origin, kind=kind)
         out: Fragments = []
         for i, row in enumerate(rows):
             if i:

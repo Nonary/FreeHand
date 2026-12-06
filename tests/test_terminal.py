@@ -267,8 +267,8 @@ def test_the_footer_gives_up_the_least_important_first_as_the_terminal_narrows()
     assert "≈$1.23" in at_100 and "? for shortcuts" in at_100
     assert plain(input_area(80, parts)._footer()).split()[-4:] == ["context", "━" * 16, "42%", "≈$1.23"]
     at_60 = plain(input_area(60, parts)._footer())
-    assert at_60.split() == "gpt-6.1-sol · high ? for shortcuts 42% context".split()   # no room for a bar or cost
-    assert plain(input_area(40, parts)._footer()).split() == "gpt-6.1-sol · high 42% context".split()  # nor a hint
+    assert at_60.split() == "gpt-6.1-sol · high 42% context ≈$1.23".split()  # keep cost before the hint
+    assert plain(input_area(40, parts)._footer()).split() == "gpt-6.1-sol · high 42% context".split()
     assert plain(input_area(30, parts)._footer()).split() == "gpt-6.1-sol · high".split()
     for columns in (160, 120, 100, 80, 60, 30, 20):
         area = input_area(columns, parts)

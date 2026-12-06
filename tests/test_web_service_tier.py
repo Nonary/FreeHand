@@ -155,3 +155,18 @@ def test_model_limit_suggestions_do_not_infer_or_scope_the_connection_tier(clien
         cfg = session.new_config(client.hub.cwd, interactive=True)
         assert cfg["service_tier"] == "priority" and cfg["context_window"] == catalog[model]["context_window"]
     assert session.read_settings()["model_options"] == catalog and not chrome_page.exceptions
+
+
+def test_speed_slash_commands_change_only_the_current_conversation(client, chrome_page):
+    session.save_setting("service_tier", "priority")
+    sid = wb.create(client)
+    start(chrome_page, client, sid)
+    for command, tier, label in [("/fast", "default", "Standard"), ("/fast", "priority", "Fast"),
+                                 ("/ultrafast", "ultrafast", "Ultrafast"), ("/ultrafast", "default", "Standard"),
+                                 ("/fast", "priority", "Fast"), ("/standard", "default", "Standard")]:
+        assert chrome_page.eval(f"runCommand({json.dumps(command)})") == "ran"
+        chrome_page.wait_for(f"view.state.service_tier === {json.dumps(tier)}")
+        message = json.dumps(f"Requested processing speed: {label}")
+        chrome_page.wait_for(f"[...document.querySelectorAll('.toast-message')].at(-1)?.textContent === {message}")
+    assert session.read_settings()["service_tier"] == "priority"
+    assert not chrome_page.exceptions

@@ -122,3 +122,11 @@ def test_a_model_viewing_images_shows_a_view_line_not_the_context_edit_stage(tmp
     assert app.context_level() == pytest.approx(0.22)                  # the bar still follows
     assert any("◉ Viewed 2 images · 1400×954, 1400×954" in p and "≈+16.8K tokens" in p for p in printed)
     assert not any("edited" in p for p in printed)
+
+
+def test_latest_request_usage_in_footer(tmp_path):
+    app = ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput())
+    app.agent.account({'usage': {'input_tokens': 800, 'output_tokens': 100,
+                                 'input_tokens_details': {'cached_tokens': 200}}, '_latency_s': 2})
+    app.agent.cfg['context_window'] = 272000
+    assert 'in 800  out 100  window 272.0K  cache 25% · 50.0 tok/s' in app.footer_parts()[2]

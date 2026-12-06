@@ -1428,6 +1428,7 @@ class Agent:
         m["cost_usd"] = round(m["cost_usd"] + cost, 6)
         if self._worker_id is not None and self._workers is not None:
             self._workers.account(cost, has_cost, inp, cached, out)
+        m["last_usage"] = dict(input=inp, output=out, cached=cached, seconds=resp.get("_latency_s")) if u else None
         m["last_context_tokens"] = inp
         self.context_est = None
         m["model_latency_s"] = round(m["model_latency_s"] + float(resp.get("_latency_s") or 0), 1)

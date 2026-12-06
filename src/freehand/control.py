@@ -303,6 +303,7 @@ class Controller:
                 "elsewhere": bool(self.elsewhere and not self.busy),
                 "pinned": bool(info.get("pinned")), "archived": bool(info.get("archived")),
                 "model": cfg.get("model"), "reasoning_effort": cfg.get("reasoning_effort"),
+                "service_tier": cfg.get("service_tier"),
                 "efforts": session.model_efforts(cfg, self.pending.get("model") or cfg.get("model")),
                 "compaction": cfg.get("compaction"), "progress_updates": cfg.get("progress_updates") is True,
                 "next_question": cfg.get("next_question") is True, "suggestion_turn": self.suggestion_turn,
@@ -657,7 +658,7 @@ class Controller:
                 self.emit({"type": "idle", "state": state, **({"problem": problem} if problem else {})})
 
     def apply_pending(self) -> str | None:
-        """The model or effort chosen while the turn ran, set now that it is over (what could not be, said)."""
+        """Apply settings chosen during the turn and report any that could not be applied."""
         pending, self.pending = self.pending, {}
         for key, value in sorted(pending.items(), key=lambda kv: kv[0] != "model"):    # the effort is the model's
             if key == "reasoning_effort":
@@ -1093,8 +1094,8 @@ class Controller:
                 "path": str(self.dir / "transcript.json")}
 
     def configure(self, key: str, value: Any) -> None:
-        """The model or the reasoning effort of this session (and, like /model, of new ones). Chosen while the model
-        works, it is set when the turn is over: a turn does not change model halfway."""
+        """Configure this session; some choices also become defaults for new sessions.
+        Changes chosen during a turn take effect when the turn is over."""
         if key == "reasoning_effort":
             model = self.pending.get("model") or self.agent.cfg.get("model")
             offered = session.model_efforts(self.agent.cfg, model)
@@ -1110,9 +1111,19 @@ class Controller:
                 value = validate(value)
             except ValueError as exc:
                 raise ControlError(str(exc)) from None
+        elif key in ("speed", "service_tier"):
+            choices = session.SPEED_TIERS if key == "speed" else (*session.SPEED_TIERS, "priority")
+            if not isinstance(value, str) or value not in choices:
+                raise ControlError("Choose Standard, Fast, or Ultrafast processing.")
+            if self.agent.provider.name != "openai-responses":
+                raise ControlError("This connection does not support processing speed commands.")
         elif key not in ("model", "reasoning_effort") or not isinstance(value, str) or not value:
             raise ControlError(f"{key} cannot be set here.")
         with self.lock:
+            if key == "speed":
+                key = "service_tier"
+                current = self.pending.get(key, self.agent.cfg.get(key))
+                value = session.toggle_speed(current, value)
             if self.busy:
                 self.pending[key] = value
                 return
@@ -1137,5 +1148,5 @@ class Controller:
         self.mine()                                  # a switch of API is journaled
         if key in ("model", "reasoning_effort"):
             session.save_session_setting(self.agent.cfg, key, value)
-        else:
+        elif key != "service_tier":
             session.save_setting(key, value)

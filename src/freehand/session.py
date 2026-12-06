@@ -271,6 +271,14 @@ def fit_effort(effort: Any, efforts: list[str]) -> Any:
     return min(choices, key=lambda e: (abs(levels.index(e) - at), -levels.index(e)))
 
 
+SPEED_TIERS = {"default": "default", "fast": "priority", "ultrafast": "ultrafast"}
+
+
+def toggle_speed(current: str | None, requested: str) -> str:
+    tier = SPEED_TIERS[requested]
+    return "default" if current == tier else tier
+
+
 def speed_label(config: dict[str, Any]) -> str:
     """The requested nonstandard speed, only on the protocol that sends it."""
     if (config.get("provider") or providers.RESPONSES) != providers.RESPONSES:

@@ -4075,11 +4075,28 @@ const runShell = async (text) => {
   }
 };
 
+async function toggleSpeed(value) {
+  try {
+    if (!(await ensureSession())) return;
+    const { state } = await api(at("config"), { key: "speed", value });
+    setState(state);
+    const pending = state.pending?.service_tier;
+    const tier = pending ?? state.service_tier;
+    const label = { default: "Standard", priority: "Fast", ultrafast: "Ultrafast" }[tier];
+    toast(`Requested processing speed: ${label}${pending ? " after this turn" : ""}`);
+  } catch (err) {
+    notice(err.message);
+  }
+}
+
 // What typing "/" offers. Each does its thing here, in the page; nothing of it goes to the model.
 const COMMANDS = [
   ["/new", "start a new session in this folder", () => clearSession()],
   ["/model", "switch the model", () => pickModelAndEffort()],
   ["/effort", "reasoning effort", () => pickEffort($("model"))],
+  ["/fast", "toggle Fast processing", () => toggleSpeed("fast")],
+  ["/ultrafast", "toggle Ultrafast processing", () => toggleSpeed("ultrafast")],
+  ["/standard", "use Standard processing", () => toggleSpeed("default")],
   ["/diff", "what the files changed since your last message", () => showChanges()],
   ["/undo", "put the files back as they were before your last message", () => undo()],
   ["/rewind", "go back to before one of your messages", () => pickRewind()],

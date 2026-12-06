@@ -72,6 +72,9 @@ COMMAND_GROUPS = [
     ("Model", {
         "/model": "switch the model",
         "/effort": "reasoning effort, among those the model takes",
+        "/fast": "toggle Fast processing",
+        "/ultrafast": "toggle Ultrafast processing",
+        "/standard": "use Standard processing",
         "/usage": "this session's tokens and cost (and your ChatGPT plan's page)",
     }),
     ("Setup", {
@@ -229,10 +232,19 @@ def context_share(agent: Agent) -> float | None:
 
 def footer_parts(agent: Agent) -> tuple[str, str]:
     """The footer around its context bar: model and effort before it, session totals after."""
+    m, cfg = agent.meta, agent.cfg
     totals = agent.session_usage()
     after = [token_totals(totals)]
+    if usage := m.get("last_usage"):
+        inp, out = usage["input"], usage["output"]
+        cache = f"{usage['cached'] / inp:.0%}" if inp else "—"
+        window = kfmt(cfg["context_window"]) if cfg.get("context_window") else "—"
+        after.append(f"in {kfmt(inp)}  out {kfmt(out)}  window {window}  cache {cache}")
+    # Weight each request by its duration, without counting time spent between model calls.
+    if (seconds := m.get("model_latency_s", 0)) > 0 and m["output_tokens"] > 0:
+        after.append(f"{m['output_tokens'] / seconds:.1f} tok/s")
     after.append(cost_text(agent, long=False, usage=totals))
-    return model_status(agent.cfg), " · ".join(filter(None, after))
+    return model_status(cfg), " · ".join(filter(None, after))
 
 
 def key_text(env: str) -> str:
@@ -1542,7 +1554,7 @@ class Interactive:
                              needs_arg=NEEDS_ARG, input=self.pt_input, output=self.pt_output, log=self.log,
                              vim=settings.get("editor_mode") == "vim")
         kind = settings.get("context_bar")
-        area.bar_kind = kind if kind in meter.KINDS else "wide"
+        area.bar_kind = kind if kind in meter.KINDS else "percent"
         return area
 
     def banner(self) -> None:
@@ -2503,6 +2515,15 @@ class Interactive:
                              f"{effort_label(self.agent.cfg.get('reasoning_effort'), offered)} "
                              f"({arg} takes {efforts_text(offered)})", "dim")
             self.say(f"Model: {self.agent.cfg['model']}")
+        elif cmd in ("/fast", "/ultrafast", "/standard"):
+            if self.agent.provider.name != "openai-responses":
+                self.say("This connection does not support processing speed commands.", "err")
+                return None
+            requested = "default" if cmd == "/standard" else cmd[1:]
+            tier = session.toggle_speed(self.agent.cfg.get("service_tier"), requested)
+            self.set_session_config("service_tier", tier)
+            label = {"default": "Standard", "priority": "Fast", "ultrafast": "Ultrafast"}[tier]
+            self.say(f"Requested processing speed: {label}")
         elif cmd == "/effort":
             offered = session.model_efforts(self.agent.cfg)
             model = self.agent.cfg.get("model")

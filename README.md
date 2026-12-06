@@ -51,6 +51,16 @@ them well: with weaker models, traditional harnesses still do better ([Results](
 
 ## Install
 
+This is the [Nonary fork](https://github.com/Nonary/FreeHand) of [Microsoft FreeHand](https://github.com/microsoft/FreeHand).
+It adds opt-in named subagents, session and worker usage totals, and processing-speed commands. Install this fork
+from Git with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv tool install --python 3.12 git+https://github.com/Nonary/FreeHand.git
+```
+
+The upstream install script, PyPI package, and desktop downloads below don’t include the fork’s changes.
+
 Supported platforms: **macOS and Linux**. The CLI and web interface also run in Linux under WSL2.
 **Native Windows: coming soon.** Desktop builds target macOS (Apple Silicon and Intel) and Linux (x64);
 see [desktop/README.md](desktop/README.md) for build details.

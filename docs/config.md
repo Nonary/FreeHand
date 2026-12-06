@@ -239,6 +239,10 @@ spawns and can check free slots with `list_agents`. At capacity, new work isn't 
 wait, reconsider and retry. It can explicitly pass `queue: true` for work that should still run later. Those tasks
 start in FIFO order as slots free up. Completed workers don't hold slots.
 
+With subagents enabled, the system prompt tells the main agent to spawn workers only when the user asks for or
+authorizes delegation. At Ultra reasoning effort, the main agent may also delegate when it would help,
+unless the user says not to. Ultra does not enable subagents by itself.
+
 Freehand uses Codex v2-style named tasks: `spawn_agent`, `send_message`, `followup_task`, `list_agents`,
 `wait_agent`, and `interrupt_agent`. Messages don't start a turn; a follow-up can. Workers can message the parent
 and one another. Messages and results arrive in the receiving agent's next model request. The parent can wait for

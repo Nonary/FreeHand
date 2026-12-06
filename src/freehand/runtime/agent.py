@@ -716,7 +716,7 @@ class Agent:
         for d in (self.log_dir, self.state_dir, self.out_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.cfg: dict[str, Any] = dict(DEFAULT_CONFIG)
-        self.prompt: str = ""
+        self._prompt = ""
         self._prompt_template = "You are a coding agent.\n"
         self._workers: _subagents.Workers | None = None
         self._worker_id: str | None = None
@@ -767,6 +767,15 @@ class Agent:
         except Exception:  # noqa: BLE001
             self.user = "the current user"
         self.provider: Any = _providers.get(None)
+
+    @property
+    def prompt(self) -> str:
+        if self._workers is None or self._worker_id is not None:
+            return self._prompt
+        if self.cfg.get("reasoning_effort") == "ultra":
+            return self._prompt + ("\n\nYou may spawn subagents when delegation would help. "
+                                   "Respect the user's instructions about delegation.")
+        return self._prompt + "\n\nDo not spawn subagents unless the user asks for or authorizes delegation."
 
     @property
     def tools(self) -> list[dict[str, Any]]:
@@ -947,10 +956,10 @@ class Agent:
         # The prompt names the transcript by its real path, wherever this session lives, and an image in the words of
         # the API whose format transcript.json is in.
         self._prompt_template = raw.decode("utf-8")
-        self.prompt = (self._prompt_template.replace("{transcript_path}", str(self.h / "transcript.json"))
-                       .replace("{image_part}", self.provider.image_part))
+        self._prompt = (self._prompt_template.replace("{transcript_path}", str(self.h / "transcript.json"))
+                        .replace("{image_part}", self.provider.image_part))
         if self.cfg.get("progress_updates") is True:
-            self.prompt += _progress.PROMPT
+            self._prompt += _progress.PROMPT
 
     def switch_api(self, model: str, provider: str, **settings: Any) -> None:
         """Interactive, between turns: move the session to another API (a /model pick of a model that another API

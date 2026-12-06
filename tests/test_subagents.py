@@ -55,6 +55,41 @@ def test_worker_tool_requires_valid_opt_in(tmp_path, config):
     assert not (root / "workers").exists()
 
 
+def test_delegation_prompt_tracks_effort_and_only_reaches_the_parent(tmp_path):
+    def respond(req):
+        if worker(req):
+            return [say("worker done")]
+        if "spawn_agent" in tools(req) and req["reasoning"]["effort"] == "ultra" and not mail(req):
+            return [call("spawn_agent", 1, task_name="lookup", message="Look up the result"), call("wait_agent", 2)]
+        return [say("done")]
+
+    srv = FakeResponses([respond] * 5)
+    try:
+        root = make_session(tmp_path, srv.url, subagents=True, reasoning_effort="high", service_tier="ultrafast")
+        agent = load_runtime(root).Agent(root)
+        agent.start()
+        base = agent.prompt
+        assert agent.submit("Do this yourself") == ("replied", "done")
+        agent.cfg["reasoning_effort"] = "ultra"
+        assert agent.submit("Find the result") == ("replied", "done")
+        agent.cfg["subagents"] = False
+        assert agent.submit("One more task") == ("replied", "done")
+    finally:
+        srv.close()
+    high, ultra, child, after_worker, disabled = srv.requests
+    assert high["instructions"] == (
+        base + "\n\nDo not spawn subagents unless the user asks for or authorizes delegation.")
+    assert high["service_tier"] == "ultrafast" and "spawn_agent" in tools(high)
+    assert ultra["instructions"] == after_worker["instructions"]
+    assert ultra["instructions"].startswith(base + "\n\nYou may spawn subagents when delegation would help.")
+    assert "Respect the user's instructions about delegation." in ultra["instructions"]
+    assert worker(child) and child["reasoning"]["effort"] == "ultra"
+    assert "You are a worker for a parent agent" in child["instructions"]
+    assert "spawn subagents" not in child["instructions"]
+    assert tools(disabled) == ["bash"] and disabled["instructions"] == base
+    assert agent.prompt == base
+
+
 @pytest.mark.parametrize("limit", [1, 2])
 def test_limit_queues_and_reuses_slots_instead_of_capping_total_spawns(tmp_path, limit):
     started = []

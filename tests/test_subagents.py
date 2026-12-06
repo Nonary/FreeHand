@@ -154,6 +154,10 @@ def test_messages_to_idle_workers_do_not_start_turns_but_followups_do(tmp_path):
         assert load_runtime(root).Agent(root).run() == 0
     finally:
         srv.close()
+    from freehand.control import history
+    notes = [e["note"] for e in history(root) if e["type"] == "subagent_activity"]
+    assert "b → a · sent a message: peer mail" in notes
+    assert "parent → a · assigned a follow-up: continue a" in notes
     assert meta(root)["finish_summary"] == "parent done"
     assert len(worker_calls["a"]) == len(worker_calls["b"]) == 2
     assert tools(worker_calls["a"][0]) == ["bash", "send_message", "list_agents"]
@@ -232,7 +236,14 @@ def test_parent_interrupt_cancels_worker_request_and_drops_queue(tmp_path):
     agent = runtime.Agent(root)
     agent.start()
 
+    visible = threading.Event()
+    activity = []
+
     def observe(kind, data):
+        if kind == "subagent_activity":
+            activity.append(data)
+            if data.get("state") == "running":
+                visible.set()
         if kind == "tool_start" and data["name"] == "wait_agent":
             waiting.set()
 
@@ -247,9 +258,11 @@ def test_parent_interrupt_cancels_worker_request_and_drops_queue(tmp_path):
     thread = threading.Thread(target=submit, daemon=True)
     thread.start()
     try:
-        assert waiting.wait(5) and in_request.wait(5)
+        assert waiting.wait(5) and in_request.wait(5) and visible.wait(5)
         agent.cancel()
         assert stopped.wait(5)
+        assert [e["state"] for e in activity if e["task_name"] == "a"] == ["queued", "running", "interrupted"]
+        assert [e["state"] for e in activity if e["task_name"] == "b"] == ["queued", "interrupted"]
         assert tasks == ["a"]
         assert meta(next((root / "workers").iterdir()))["status"] == "interrupted"
         assert agent._workers is None

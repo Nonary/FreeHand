@@ -240,6 +240,10 @@ Freehand uses Codex v2-style named tasks: `spawn_agent`, `send_message`, `follow
 and one another. Messages and results arrive in the receiving agent's next model request. The parent can wait for
 any update and interrupt queued or running work without losing the worker's context.
 
+The terminal and browser conversation show named worker state changes and messages between agents. While the parent
+is in `wait_agent`, the live activity line says **Waiting for agents**. A worker marked **completed** is idle and
+can accept a follow-up until the parent turn ends. `freehand -p --json` reports these events as `subagent_activity`.
+
 Workers start with the parent model and provider settings but not its conversation history. They share the project's
 files and shell permissions and are **not** sandboxed from each other. Queued and active work ends with the parent
 turn. Worker transcripts and usage are kept separately under `workers/` in the parent session. The optional

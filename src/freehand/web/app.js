@@ -793,6 +793,7 @@ function toolDescription(args) {
 }
 
 function liveDescription() {
+  if (view.tool?.name === "wait_agent") return "Waiting for agents";
   return toolDescription(view.tool?.args) || view.workDescription;
 }
 
@@ -830,7 +831,7 @@ function addTool(name, args) {
   output.setAttribute("aria-label", "Command output");
   box.append(output);
   box.open = !description;
-  return { box, output, status, args, command: String(args.command ?? name), started: Date.now(), live: "" };
+  return { box, output, status, name, args, command: String(args.command ?? name), started: Date.now(), live: "" };
 }
 
 function endTool(tool, data) {
@@ -1646,6 +1647,9 @@ function showEvent(ev) {
         view.text.node.dataset.raw = view.text.raw;
         closePaced(view.text);
       }
+      break;
+    case "subagent_activity":
+      add(el("div", "note", ev.note));
       break;
     case "tool_start":
       view.callNodes = new Set();

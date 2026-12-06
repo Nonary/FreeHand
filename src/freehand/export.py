@@ -122,6 +122,8 @@ def _timeline(d: Path) -> Iterator[dict[str, Any]]:
             whole = known.get("text:" + text) if len(text) == OLD_TEXT_CUT else None
             yield {"kind": "assistant", "text": whole or text, "partial": len(text) == OLD_TEXT_CUT and not whole,
                    "ts": ev.get("ts")}
+        elif kind == "subagent_activity":
+            yield ev
         elif kind == "tool_call":
             if pending:
                 yield pending

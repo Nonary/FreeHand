@@ -117,6 +117,8 @@ def history(d: Path) -> list[dict[str, Any]]:
             out.append({"type": "thought", "text": e["text"], "at": e.get("ts")})
         elif k == "finish":
             out.append({"type": "finish", "summary": e["summary"], "at": e.get("ts")})
+        elif k == "subagent_activity":
+            out.append({"type": k, "note": ui.subagent_note(e), "at": e.get("ts")})
         elif k == "edit":
             keys = ("tokens_before", "tokens_after_est", "before", "after", "viewed", "images_before", "images_after")
             out.append(edit_event({key: e.get(key) for key in keys}, bool(e.get("you"))))
@@ -437,6 +439,8 @@ class Controller:
                 self.emit({"type": "reasoning", "delta": d.get("delta", "")})
             elif event in ("response.output_item.done", "response.completed", "response.reasoning_summary_part.done"):
                 self.emit({"type": "block_end"})
+        elif kind == "subagent_activity":
+            self.emit({"type": kind, "note": ui.subagent_note(data)})
         elif kind == "tool_start":
             self._turn_tools += 1
             self.emit({"type": "tool_start", "name": data["name"], "args": data["args"]})

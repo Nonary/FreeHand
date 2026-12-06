@@ -28,6 +28,16 @@ def shown(log):
     return "\n".join(log.lines)
 
 
+def test_worker_messages_leave_the_parent_wait_visible():
+    r, log = screen()
+    r("tool_start", {"name": "wait_agent", "args": {}})
+    r("subagent_activity", {"event": "send_message", "sender": "reader", "target": "parent", "message": "found it"})
+    assert "reader → parent · sent a message: found it" in shown(log)
+    assert r.doing() == "Waiting for agents"
+    r("tool_end", {"name": "wait_agent", "args": {}, "result": '{"updated":["reader"]}'})
+    assert r.doing() != "Waiting for agents"
+
+
 def test_a_command_stopped_with_esc_reads_as_ran_and_stopped():
     r, log = screen()
     r("model_call", {"turn": 1})

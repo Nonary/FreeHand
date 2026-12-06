@@ -110,3 +110,13 @@ def test_multiple_command_groups_have_no_count_headers_live_or_in_history(page):
     ui.click(page, "[data-kind=tool] > summary")
     assert page.eval(f"{STEP}.querySelector('.raw-command').checkVisibility()")
     assert page.eval(f"{STEP}.querySelector('.tool-output').textContent") == "passed"
+
+
+def test_worker_update_does_not_replace_in_progress_wait(page):
+    page.eval("setState({busy:true,model:'fake',project:null}); show({type:'user',text:'Delegate',n:0}); "
+              "show({type:'tool_start',name:'wait_agent',args:{}}); "
+              "show({type:'subagent_activity',note:'Agent lookup · running'})")
+    assert page.eval("liveLabel()") == "Waiting for agents"
+    assert "Agent lookup · running" in page.eval("document.body.innerText")
+    page.eval("show({type:'tool_end',output:'done',ok:true})")
+    assert page.eval("liveLabel()") != "Waiting for agents"

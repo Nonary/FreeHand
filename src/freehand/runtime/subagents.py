@@ -80,6 +80,16 @@ class Workers:
         self._mail: dict[str, list[dict[str, str]]] = {"parent": []}
         self._results: list[dict[str, str]] = []
         self._cost = 0.0
+        self._activity: list[dict[str, Any]] = []
+
+    def take_activity(self) -> list[dict[str, Any]]:
+        # Render on the parent thread: workers must not race its stream renderer or hold the pool lock in a UI.
+        with self._changed:
+            events, self._activity = self._activity, []
+            return events
+
+    def _state(self, worker: Worker) -> None:
+        self._activity.append({"event": "state", **worker.status()})
 
     def tools(self, worker: bool) -> list[dict[str, Any]]:
         specs = _specs(worker)
@@ -122,11 +132,13 @@ class Workers:
             thread.start()
             self._threads.append(thread)
         worker.state, worker.work = "queued", work
+        self._state(worker)
         self._queue.append(worker)
         self._changed.notify_all()
 
     def _finish(self, worker: Worker, state: str, result: str = "") -> None:
         worker.state = state
+        self._state(worker)
         if not self._closed:
             update = {"from": worker.name, "state": state}
             if result:
@@ -151,6 +163,7 @@ class Workers:
                     self._finish(worker, "error", f"Could not start worker ({type(exc).__name__}): {exc}")
                     continue
                 worker.state = "running"
+                self._state(worker)
                 work, worker.work = worker.work, ""
                 self._active += 1
             try:
@@ -212,17 +225,20 @@ class Workers:
         deadline = time.monotonic() + timeout_ms / 1000
         while True:
             self._check_cancel()
-            updates = self._mail["parent"] + self._results
-            if updates:
-                return {"updated": list(dict.fromkeys(m["from"] for m in updates))}
-            if self._user_pending():
-                return {"user_input": True}
-            if not self._active and not self._queue:
-                return {"idle": True}
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return {"timed_out": True}
-            self._changed.wait(min(0.2, remaining))
+            with self._changed:
+                if self._closed:
+                    raise ValueError("the parent turn has ended")
+                updates = self._mail["parent"] + self._results
+                if updates:
+                    return {"updated": list(dict.fromkeys(m["from"] for m in updates))}
+                if self._user_pending():
+                    return {"user_input": True}
+                if not self._active and not self._queue:
+                    return {"idle": True}
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return {"timed_out": True}
+                self._changed.wait(min(0.2, remaining))
 
     def stop(self) -> None:
         with self._changed:
@@ -230,6 +246,8 @@ class Workers:
                 return
             self._closed = True
             active = [w.agent for w in self._workers.values() if w.state in ("running", "interrupting")]
+            for worker in self._queue:
+                self._finish(worker, "interrupted")
             self._queue.clear()
             self._changed.notify_all()
         for agent in active:
@@ -256,6 +274,11 @@ class Workers:
         queue = args.get("queue", False)
         if type(queue) is not bool:
             raise ValueError("queue must be true or false")
+        if tool == "wait_agent":
+            timeout = args.get("timeout_ms", 10_000)
+            if type(timeout) is not int or not 1 <= timeout <= MAX_WAIT_MS:
+                raise ValueError(f"timeout_ms must be an integer from 1 to {MAX_WAIT_MS}")
+            return self._wait(timeout)
         with self._changed:
             if self._closed:
                 raise ValueError("the parent turn has ended")
@@ -272,18 +295,17 @@ class Workers:
                 self._workers[worker.id], self._names[name], self._mail[worker.id] = worker, worker.id, []
                 return {**worker.status(), "accepted": True, **self._capacity()}
             if tool in ("send_message", "followup_task"):
-                return self._message(sender, args["target"], text, tool == "followup_task", queue)
+                result = self._message(sender, args["target"], text, tool == "followup_task", queue)
+                if result.get("accepted"):
+                    self._activity.append({"event": tool, "sender": self._workers[sender].name if sender else "parent",
+                                           "target": result["task_name"], "message": text})
+                return result
             if tool == "list_agents":
                 prefix = args.get("path_prefix", "")
                 if not isinstance(prefix, str):
                     raise ValueError("path_prefix must be text")
                 return {"agents": [w.status() for w in self._workers.values() if w.name.startswith(prefix)],
                         **self._capacity()}
-            if tool == "wait_agent":
-                timeout = args.get("timeout_ms", 10_000)
-                if type(timeout) is not int or not 1 <= timeout <= MAX_WAIT_MS:
-                    raise ValueError(f"timeout_ms must be an integer from 1 to {MAX_WAIT_MS}")
-                return self._wait(timeout)
             worker = self._worker(args["target"])
             if worker is None:
                 raise ValueError("unknown target agent")
@@ -293,6 +315,7 @@ class Workers:
                 self._finish(worker, "interrupted")
             elif previous == "running":
                 worker.state = "interrupting"
+                self._state(worker)
             self._mail[worker.id] = [m for m in self._mail[worker.id] if m["kind"] != "followup"]
         if previous == "running" and worker.agent is not None:
             worker.agent.cancel()

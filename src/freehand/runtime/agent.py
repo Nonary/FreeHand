@@ -832,7 +832,14 @@ class Agent:
         if self._worker_id is None and pool is not None:
             pool.stop()
 
+    def _worker_activity(self) -> None:
+        if self._worker_id is None and self._workers is not None:
+            for data in self._workers.take_activity():
+                self.journal("subagent_activity", **data)
+                self.observe("subagent_activity", **data)
+
     def _check_cancel(self) -> None:
+        self._worker_activity()
         if self._cancel.is_set():
             raise Cancelled()
 
@@ -1753,6 +1760,7 @@ class Agent:
         finally:
             try:
                 pool.close()
+                self._worker_activity()
             finally:
                 self.meta["subagent_cost_usd"] = round(self.meta.get("subagent_cost_usd", 0) + pool.cost(), 6)
                 self._workers = None

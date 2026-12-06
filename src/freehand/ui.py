@@ -609,6 +609,8 @@ class Renderer:
         """What the model is doing right now, for the activity line: the reasoning step under way by its title,
         else writing, running a command, or thinking. A call tried again counts down to its next attempt and says
         why; a call nothing has come back for yet says it waits for the server (no model thinks without a byte)."""
+        if self.tool and self.tool[0] == "wait_agent":
+            return "Waiting for agents"
         if self.tool and self.tool[0] == "bash":
             return "Running"
         if self.retrying:
@@ -840,6 +842,8 @@ class Renderer:
                     self.close_line()
                     if event != "response.completed":
                         self.spinner.start("thinking")
+        elif kind == "subagent_activity":
+            self.notice(subagent_note(data))
         elif kind == "tool_start":
             self.settle()
             self.tool_file, self._tail = data.get("output"), (None, [])
@@ -1181,6 +1185,8 @@ class Renderer:
                 self.reply(entry["summary"], mark_style="ok")
             if entry.get("partial"):
                 self.cut_note()
+        elif k == "subagent_activity":
+            self.notice(subagent_note(entry))
         elif k == "edit":
             data = {"when": "between turns" if entry["you"] else "", "before": entry["before"], "after": entry["after"],
                     "tokens_before": entry.get("tokens_before"), "tokens_after_est": entry.get("tokens_after_est"),
@@ -3271,6 +3277,13 @@ def session_rows(found: list[dict[str, Any]], folders: bool = False) -> list[tup
     return rows
 
 
+def subagent_note(data: dict[str, Any]) -> str:
+    if data["event"] == "state":
+        return f"Agent {data['task_name']} · {data['state']}"
+    action = "assigned a follow-up" if data["event"] == "followup_task" else "sent a message"
+    return f"{data['sender']} → {data['target']} · {action}: {data['message']}"
+
+
 class JsonEvents:
     """`freehand -p --json`: one JSON object per line on stdout for what the agent does."""
 
@@ -3294,6 +3307,8 @@ class JsonEvents:
             self.emit({"type": "tool_start", "name": data["name"], "args": data["args"]})
         elif kind == "tool_end":
             self.emit({"type": "tool_end", "name": data["name"], "result": str(data["result"])})
+        elif kind == "subagent_activity":
+            self.emit({"type": kind, **data})
         elif kind == "transcript_edit":
             self.emit({"type": "context_edit", **{k: v for k, v in data.items()}})
         elif kind in ("retry", "transport_fallback", "compaction_start", "compaction", "compaction_failed"):

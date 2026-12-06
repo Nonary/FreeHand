@@ -271,6 +271,14 @@ def fit_effort(effort: Any, efforts: list[str]) -> Any:
     return min(choices, key=lambda e: (abs(levels.index(e) - at), -levels.index(e)))
 
 
+def speed_label(config: dict[str, Any]) -> str:
+    """The requested nonstandard speed, only on the protocol that sends it."""
+    if (config.get("provider") or providers.RESPONSES) != providers.RESPONSES:
+        return ""
+    tier = config.get("service_tier")
+    return "fast" if tier in ("priority", "fast") else "ultrafast" if tier == "ultrafast" else ""
+
+
 def model_changes(config: dict[str, Any], model: str) -> dict[str, Any]:
     """Only explicitly configured per-model options override connection defaults. An effort the model does not take
     becomes the nearest one it does."""

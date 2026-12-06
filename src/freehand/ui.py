@@ -194,6 +194,11 @@ def cost_text(agent: Agent, long: bool = True) -> str:
     return f"${m['cost_usd']:.2f}"
 
 
+def model_status(cfg: dict[str, Any]) -> str:
+    speed = session.speed_label(cfg)
+    return f"{cfg.get('model')} · {cfg.get('reasoning_effort')}" + (f" · {speed}" if speed else "")
+
+
 def status_text(agent: Agent) -> str:
     m, cfg = agent.meta, agent.cfg
     cached = f" ({100 * m['cached_tokens'] / m['input_tokens']:.0f}% cached)" if m["input_tokens"] else ""
@@ -201,7 +206,7 @@ def status_text(agent: Agent) -> str:
     window = cfg.get("context_window")
     used = (f"{kfmt(m['last_context_tokens'])}/{kfmt(window)} ({100 * m['last_context_tokens'] / window:.0f}%)"
             if window else kfmt(m["last_context_tokens"]))
-    return (f"{cfg['model']} · {cfg.get('reasoning_effort')} · context {used} · "
+    return (f"{model_status(cfg)} · context {used} · "
             f"session in {kfmt(m['input_tokens'])}{cached} out {kfmt(m['output_tokens'])}{cost}")
 
 
@@ -217,7 +222,7 @@ def footer_parts(agent: Agent) -> tuple[str, str]:
     after = []
     if cost_text(agent, long=False) and m.get("cost_usd", 0) >= 0.01:
         after.append(cost_text(agent, long=False))
-    return f"{cfg.get('model')} · {cfg.get('reasoning_effort')}", " · ".join(after)
+    return model_status(cfg), " · ".join(after)
 
 
 def key_text(env: str) -> str:

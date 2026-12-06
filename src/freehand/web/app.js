@@ -325,7 +325,7 @@ const effortName = (effort, offered) => (effort === "none" ? "Off"
   : ({ xhigh: "Extra high" })[effort] || cap(effort));
 // The levels in order, as the server has them (session.fit_effort): the nearest offered one, a higher one on a tie,
 // and thinking is never turned off in place of a level.
-const LEVELS = ["none", "low", "medium", "high", "xhigh", "max"];
+const LEVELS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 function fitEffort(effort, offered) {
   if (!offered?.length || offered.includes(effort)) return effort;
   const at = LEVELS.includes(effort) ? LEVELS.indexOf(effort) : LEVELS.indexOf("high");
@@ -2641,7 +2641,11 @@ function drawModel() {
   chip.replaceChildren(modelName(model, modelLabel(model)));
   const offered = effortsFor(model);
   if (effort && offered.length) chip.append(el("span", "effort", effortName(effort, offered)));
-  chip.title = [model, !(next.model || next.reasoning_effort) ? "Model and reasoning effort"
+  const tier = next.service_tier;
+  const speed = tier === undefined ? from.speed
+    : tier === "priority" || tier === "fast" ? "fast" : tier === "ultrafast" ? "ultrafast" : "";
+  if (speed) chip.append(el("span", "speed", `· ${cap(speed)}`));
+  chip.title = [model, !(next.model || next.reasoning_effort || tier !== undefined) ? "Model and reasoning effort"
     : view.state ? "Set when the model is done, for your next message" : "For the session your message starts",
   view.state?.account || ""].filter(Boolean).join("\n");          // which key and endpoint: asked, not always said
   chip.append(icon("down"));

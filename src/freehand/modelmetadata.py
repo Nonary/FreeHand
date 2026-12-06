@@ -9,8 +9,13 @@ import urllib.parse
 
 LIMITS = ("context_window", "max_output_tokens")
 # Freehand's reasoning effort levels, in order; "none" turns thinking off where a model allows that.
-LEVELS = ("none", "low", "medium", "high", "xhigh", "max")
+LEVELS = ("none", "low", "medium", "high", "xhigh", "max", "ultra")
 DEFAULT_EFFORTS = ("low", "medium", "high", "xhigh", "max")      # what a model without published levels is offered
+# Codex's first-party model catalog advertises Ultra for these exact slugs. Third-party routes must advertise it.
+OPENAI_ULTRA_MODELS = frozenset({
+    "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-daybreak-blue-latest", "gpt-daybreak-red-latest",
+})
 # A service decides which levels a model takes, so they are kept per service: by the host of its API address, or by
 # the catalog's provider name where the catalog gives no address. Several names may serve one host, tried in order.
 HOST_PROVIDERS = (("api.openai.com", "openai"), ("chatgpt.com", "openai"), ("api.anthropic.com", "anthropic"),
@@ -139,13 +144,17 @@ def efforts(tables: list[dict[str, dict[str, str]]], api_base: Any, model: str) 
     services = [name for suffix, name in HOST_PROVIDERS if host == suffix or host.endswith("." + suffix)] + [host]
     plain = model.split("@", 1)[0]
     names = list(dict.fromkeys((model, plain, plain.rsplit("/", 1)[-1], plain + "@default")))
+    native_ultra = host in ("api.openai.com", "chatgpt.com") and model in OPENAI_ULTRA_MODELS
     for table in tables:
         for service in services:
             found = table.get(service) or {}
             for name in names:
                 if name in found:
-                    return found[name].split()
-    return None
+                    levels = found[name].split()
+                    if native_ultra and levels:
+                        return [level for level in LEVELS if level in levels or level in ("max", "ultra")]
+                    return levels
+    return [*DEFAULT_EFFORTS, "ultra"] if native_ultra else None
 
 
 @lru_cache(maxsize=1)

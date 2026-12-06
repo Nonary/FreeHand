@@ -45,8 +45,8 @@ When changing `desktop/`, run `python3 ../.github/scripts/npm_audit.py`, `npm ru
 
 - What the model sees (`prompt.md`, the tool descriptions in `tool_specs`, the status line, harness notes, the
   first message's context block in `session.context_block`) is not changed as part of another task. Ask first.
-- Do not add a feature that decides something for the model: no plan mode, todo tool, sub-agent tool, automatic
-  compaction or approval prompt.
+- Do not add a feature that decides something for the model: no plan mode, todo tool, automatic
+  delegation, automatic compaction or approval prompt. Subagents are opt-in and model-directed.
 - A change in behaviour comes with a test. Never call a real model API from a test.
 - The version lives in four places that must match: `__version__` in `src/freehand/__init__.py`, `VERSION` in
   `src/freehand/runtime/agent.py`, `version` in `desktop/package.json`, and `desktop/package-lock.json`.

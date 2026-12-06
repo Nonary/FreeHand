@@ -1017,7 +1017,8 @@ class Renderer:
             self.output_lines(body, "" if self.live or ok else status)
             self.last_output = (head, result)
         else:
-            self.result(name, args, False, result.splitlines()[:3])
+            ok = name == "subagent" and result.startswith("{")
+            self.result(name, args, ok, result.splitlines()[:3])
 
     def end_group(self) -> None:
         """The run of commands is over: it becomes its summary line (printed now where it could not be drawn live)."""

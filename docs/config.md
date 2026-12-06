@@ -226,6 +226,20 @@ No extra inference request is needed, and no reasoning summary is required.
 
 When disabled, neither the extra prompt nor new reminders are added; earlier conversation history is left intact.
 
+### Subagents (opt-in)
+
+Set `"subagents": true` in `~/.freehand/config.json` for new sessions, or in an existing session's `config.json`
+while it is closed. The model can then use `subagent` to spawn a worker, send it a message or follow-up, list and
+check workers, wait for a message or result, and close a worker. Workers can send progress or questions back;
+checking or waiting on a specific worker reads its pending messages. No worker is started automatically.
+
+Each worker starts with the parent model and provider settings, but gets only the task the parent sends, not the
+conversation history. Workers share the project's files and shell permissions; they are **not** sandboxed from each
+other. Up to four workers can be started per turn, and any still running are stopped when the parent finishes or is
+interrupted. Worker IDs are valid only in that turn. Their transcripts, logs and usage totals are kept under
+`workers/` in the parent session, separate from the parent transcript and usage totals. Subagents are unavailable
+when the session sets `max_cost_usd`, since the cap does not cover concurrent worker requests.
+
 ### Optional next-question suggestions (web and desktop)
 
 **Settings → General → Next question** is off by default and has its own cost confirmation and scope selector.

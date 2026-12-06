@@ -57,6 +57,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import progress as _progress
     from . import shellenv as _shellenv
     from . import calltrace as _trace
+    from . import subagents as _subagents
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import auth as _auth  # noqa: E402
@@ -65,6 +66,7 @@ except ImportError:                    # run as a script (container mode): its o
     import progress as _progress  # noqa: E402
     import shellenv as _shellenv  # noqa: E402
     import calltrace as _trace  # noqa: E402
+    import subagents as _subagents  # noqa: E402
 # Re-exported: the stream helpers live with the providers.
 StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamInterrupted
 iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
@@ -203,6 +205,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "reasoning_summary": None,
     "service_tier": None,
     "progress_updates": False,
+    "subagents": False,
     "max_output_tokens": None,
     "parallel_tool_calls": True,
     "keep_reasoning_items": True,
@@ -240,6 +243,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reasoning_summary": "auto | concise | detailed: ask for reasoning summaries to show the person; null = none",
         "service_tier": "openai-responses: processing tier sent unchanged, e.g. priority; null = omit the field",
         "progress_updates": "progress instructions and bounded silence reminders; interactive sessions default to true",
+        "subagents": "allow turn-local workers with separate context and the same workdir; default false",
         "max_output_tokens": "cap on output tokens per model call; null = no cap",
         "parallel_tool_calls": "whether the model may emit several tool calls in one turn (they run in order)",
         "keep_reasoning_items": "keep encrypted reasoning items in the transcript (continuity of reasoning across turns)",
@@ -702,7 +706,7 @@ class Agent:
     # Session metadata can retain an older version after an upgrade.
     user_agent = f"freehand/{VERSION}"
 
-    def __init__(self, root: Path = H) -> None:
+    def __init__(self, root: Path = H, *, trace_dir: Path | None = None) -> None:
         self.h = root
         self.log_dir = root / "log"
         self.state_dir = root / ".state"
@@ -711,6 +715,9 @@ class Agent:
             d.mkdir(parents=True, exist_ok=True)
         self.cfg: dict[str, Any] = dict(DEFAULT_CONFIG)
         self.prompt: str = ""
+        self._prompt_template = "You are a coding agent.\n"
+        self._workers: _subagents.Workers | None = None
+        self._report_to_parent: Callable[[str], str] | None = None
         self.items: list[dict[str, Any]] = []
         self.transcript_sha: str = ""
         self.saved_len: int = 0             # number of items in the transcript.json we last wrote
@@ -741,7 +748,7 @@ class Agent:
         self._ws_off = False                           # the service refused WebSocket mode: HTTP for the session
         self._inbox: list[tuple[str, list[dict[str, Any]]]] = []  # keep each message paired with its images
         self._inbox_lock = threading.Lock()
-        self.trace = _trace.Trace(_trace.trace_dir(root))   # what each call sent and got back; out of the model's view
+        self.trace = _trace.Trace(trace_dir or _trace.trace_dir(root))
         self._req: int | None = None                    # the request being sent in this attempt (trace number)
         self._summary = ""                              # the reasoning summary part being streamed
         self._compacting = False
@@ -760,7 +767,12 @@ class Agent:
 
     @property
     def tools(self) -> list[dict[str, Any]]:
-        return tool_specs(self.user)
+        tools = tool_specs(self.user)
+        if self._workers is not None:
+            tools.append(_subagents.parent_tool())
+        elif self._report_to_parent is not None:
+            tools.append(_subagents.worker_tool())
+        return tools
 
     # ---- files -------------------------------------------------------------------------------------------------- #
     def log(self, msg: str) -> None:
@@ -905,6 +917,9 @@ class Agent:
             return
         cfg = dict(DEFAULT_CONFIG)
         cfg.update(data)
+        if type(cfg["subagents"]) is not bool:
+            cfg["subagents"] = False
+            self.notes.append("[harness] subagents must be true or false; workers are disabled.")
         self.cfg = cfg
 
     def load_prompt(self) -> None:
@@ -916,7 +931,8 @@ class Agent:
             p.write_bytes(raw)
         # The prompt names the transcript by its real path, wherever this session lives, and an image in the words of
         # the API whose format transcript.json is in.
-        self.prompt = (raw.decode("utf-8").replace("{transcript_path}", str(self.h / "transcript.json"))
+        self._prompt_template = raw.decode("utf-8")
+        self.prompt = (self._prompt_template.replace("{transcript_path}", str(self.h / "transcript.json"))
                        .replace("{image_part}", self.provider.image_part))
         if self.cfg.get("progress_updates") is True:
             self.prompt += _progress.PROMPT
@@ -1495,6 +1511,36 @@ class Agent:
         return True
 
     # ---- tools ------------------------------------------------------------------------------------------------------ #
+    def _new_worker(self, worker_id: str, report: Callable[[str], str]) -> Agent:
+        root = self.h / "workers" / worker_id
+        worker = Agent(root, trace_dir=self.trace.dir / "workers" / worker_id)
+        write_json(root / "config.json", {**self.cfg, "subagents": False, "progress_updates": False})
+        (root / "prompt.md").write_text(
+            self._prompt_template + "\nYou are a worker for a parent agent, not speaking to the person. "
+            "Use send_to_parent for messages. Your final reply is your result for the parent.\n", encoding="utf-8")
+        worker.tools_gate = self.tools_gate
+        worker.pre_bash_hook = self.pre_bash_hook
+        worker.post_bash_hook = self.post_bash_hook
+        worker.log_to_stderr = False
+        worker.login_hint = self.login_hint
+        worker._report_to_parent = report
+        worker.start()
+        return worker
+
+    def _run_tool(self, name: str | None, args: dict[str, Any], k: int) -> str:
+        if name == "bash":
+            return self.tool_bash(args, k)
+        try:
+            if name == "subagent" and self._workers is not None:
+                return json.dumps(self._workers.call(args), ensure_ascii=False)
+            if name == "send_to_parent" and self._report_to_parent is not None:
+                if args.keys() != {"message"}:
+                    raise ValueError("expected only a message argument")
+                return self._report_to_parent(_subagents.message_arg(args))
+        except ValueError as exc:
+            return f"{name}: {exc}"
+        return f"unknown tool {name}"
+
     def out_path(self, k: int) -> Path:
         return self.out_dir / f"t{self.meta['turn']:03d}_c{k}.txt"
 
@@ -1692,6 +1738,19 @@ class Agent:
         """Call the model and run its tools until the turn ends; returns (status, summary). A turn ends when the model
         replies without a tool call (summary = the reply; status "done" headless, "replied" interactive) or a stop
         condition is reached."""
+        # A session-wide cost cap cannot be enforced across concurrent requests with independent usage.
+        if self.cfg.get("subagents") is True and not self.cfg.get("max_cost_usd") and self._report_to_parent is None:
+            self._workers = _subagents.Workers(self._new_worker, self._check_cancel, Cancelled)
+        try:
+            return self._run_turn(interactive)
+        finally:
+            if self._workers is not None:
+                try:
+                    self._workers.close()
+                finally:
+                    self._workers = None
+
+    def _run_turn(self, interactive: bool) -> tuple[str, str]:
         # Keep session-wide turn numbers while giving each run its own loop budget.
         start_turn = self.meta["turn"]
         empty_replies = 0
@@ -1840,10 +1899,7 @@ class Agent:
                              output=str(self.out_path(k)) if name == "bash" and result is None else None)
                 if result is None:
                     try:
-                        if name == "bash":
-                            result = self.tool_bash(args, k)
-                        else:
-                            result = f"unknown tool {name}"
+                        result = self._run_tool(name, args, k)
                     except Cancelled:
                         raise
                     except Exception as exc:  # noqa: BLE001  -- a tool error is the model's to see, not a crash

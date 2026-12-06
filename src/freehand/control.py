@@ -296,6 +296,7 @@ class Controller:
         info = session.info(self.dir)
         with self.lock:
             queued, waiting = list(self.queued), list(self.waiting)
+        totals = self.agent.session_usage()
         return {"id": self.dir.name, "title": info.get("title") or "", "cwd": str(self.cwd), "busy": self.busy,
                 "project": session.project_path(info), "stopping": self.stopping,
                 "retry": self.retry, "transport_notice": self.transport_notice,
@@ -311,7 +312,8 @@ class Controller:
                 "account": self.account(), "service": ui.service_text(cfg, str(m.get("auth") or "")),
                 "speed": session.speed_label(cfg),
                 "context_tokens": m.get("last_context_tokens") or 0, "context_window": cfg.get("context_window"),
-                "context_share": ui.context_share(self.agent), "cost": ui.cost_text(self.agent, long=False),
+                "context_share": ui.context_share(self.agent), "token_totals": ui.token_totals(totals),
+                "cost": ui.cost_text(self.agent, long=False, usage=totals),
                 "model_calls": m.get("model_calls", 0),
                 "since": self.asked_at if self.busy else self.elsewhere_since if self.elsewhere else None,
                 "steer": bool(hasattr(self.agent.provider, "steerable") and self.agent.provider.steerable(self.agent)),

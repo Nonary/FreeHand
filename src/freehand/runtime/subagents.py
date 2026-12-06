@@ -15,6 +15,7 @@ DEFAULT_THREADS = 4
 MAX_TEXT = 4000
 MAX_MESSAGES = 32
 MAX_WAIT_MS = 60_000
+USAGE_FIELDS = ("input_tokens", "cached_tokens", "output_tokens", "model_calls")
 
 
 def _tool(name: str, description: str, required: list[str], **properties: Any) -> dict[str, Any]:
@@ -80,6 +81,8 @@ class Workers:
         self._mail: dict[str, list[dict[str, str]]] = {"parent": []}
         self._results: list[dict[str, str]] = []
         self._cost = 0.0
+        self._usage = dict.fromkeys(USAGE_FIELDS, 0)
+        self._cost_known = True
         self._activity: list[dict[str, Any]] = []
 
     def take_activity(self) -> list[dict[str, Any]]:
@@ -105,9 +108,18 @@ class Workers:
     def _saturated(self) -> dict[str, Any]:
         return {"accepted": False, "reason": "no_slot", **self._capacity()}
 
-    def account(self, cost: float) -> None:
+    def account(self, cost: float, cost_known: bool, inp: int, cached: int, out: int) -> None:
         with self._changed:
             self._cost += cost
+            self._cost_known = self._cost_known and cost_known
+            self._usage["input_tokens"] += inp
+            self._usage["cached_tokens"] += cached
+            self._usage["output_tokens"] += out
+            self._usage["model_calls"] += 1
+
+    def usage(self) -> dict[str, Any]:
+        with self._changed:
+            return {**self._usage, "cost_usd": self._cost, "cost_known": self._cost_known}
 
     def cost(self) -> float:
         with self._changed:

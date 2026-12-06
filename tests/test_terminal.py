@@ -247,6 +247,14 @@ def input_area(columns, footer, busy=False, commands=None):
                          style=style.pt_style(DARK), input=create_pipe_input().__enter__(), output=Sized(columns))
 
 
+def test_footer_keeps_session_totals_when_latest_request_details_do_not_fit():
+    parts = ("gpt-6.1-sol · high", 0.42,
+             "total 24.2K in 690 out · in 800  out 100  window 272.0K  cache 25% · ≈$1.23")
+    shown = plain(input_area(60, parts)._footer())
+    assert "42% context" in shown and "total 24.2K in 690 out" in shown and "≈$1.23" in shown
+    assert "window" not in shown and get_cwidth(shown) <= 60
+
+
 def test_the_footer_gives_up_the_least_important_first_as_the_terminal_narrows():
     parts = ("gpt-6.1-sol · high", 0.42, "≈$1.23")
     area = input_area(160, parts)

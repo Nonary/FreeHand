@@ -1340,29 +1340,42 @@ class InputArea:
         pieces = [t for t in tail.split(" · ") if t]
         cost = [t for t in pieces if "$" in t]
         box = [t for t in pieces if "$" not in t]
+        totals = [t for t in box if t.startswith("total ")]
         size = lambda frags: sum(get_cwidth(t) for _, t in frags)            # noqa: E731
         nominal = meter.bar_width(width, self.bar_kind) if level is not None else 0
 
-        def build(n: int, with_cost: bool, with_hint: bool, with_box: bool) -> tuple[Fragments, Fragments, int, str]:
+        def build(n: int, with_cost: bool, with_hint: bool,
+                  details: list[str]) -> tuple[Fragments, Fragments, int, str]:
             label = "context " if n else f"{round(level * 100)}% context" if level is not None else ""
             right: Fragments = [("class:dim", label)] if label else []
             if n:
                 cells = meter.footer(level or 0.0, n, self.host.palette, self.bar_kind)
                 right += [("", " " * len(cells))] if self.slam else [(c.style(), c.ch) for c in cells]
-            for text in (cost if with_cost else []) + (box if with_box else []):
+            for text in (cost if with_cost else []) + details:
                 right.append(("class:dim", ("   " if right else "") + text))
             right.append(("", "  "))
             left: Fragments = [("class:dim", "  " + model)] + ([("", "   ")] + hint if with_hint else [])
             return left, right, n, label
 
-        for bar, with_cost, with_hint, with_box in ((True, True, True, True), (False, True, True, True),
-                                                    (False, False, True, True), (False, False, flash, True),
-                                                    (False, False, flash, False)):
-            left, right, n, label = build(nominal if bar else 0, with_cost, with_hint, with_box)
+        options = (
+            (True, True, True, True), (False, True, True, True),
+            (False, False, True, True), (False, False, flash, True),
+            (False, False, flash, False))
+        layouts = [(bar, price, hint_on, box if details_on else [])
+                   for bar, price, hint_on, details_on in options]
+        if totals:
+            # Drop latest-request details and decorative elements before the session totals.
+            layouts[2:2] = [(False, True, True, totals), (False, True, flash, totals)]
+        for bar, with_cost, with_hint, details in layouts:
+            left, right, n, label = build(nominal if bar else 0, with_cost, with_hint, details)
             over = size(left) + size(right) + 2 - width
             if over > 0 and n - over >= BAR_MIN:
-                left, right, n, label = build(n - over, with_cost, with_hint, with_box)
+                left, right, n, label = build(n - over, with_cost, with_hint, details)
                 over = 0
+            if over > 0 and totals and details == totals and not with_hint and size(right) <= width:
+                room = width - size(right) - 2
+                left = [("class:dim", "  " + fit(model, room - 2))] if room > 2 else []
+                break
             if over <= 0:
                 break
         else:                                                   # narrower still: what was just said, or the model

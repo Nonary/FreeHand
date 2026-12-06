@@ -720,6 +720,7 @@ class Agent:
         self._prompt_template = "You are a coding agent.\n"
         self._workers: _subagents.Workers | None = None
         self._worker_id: str | None = None
+        self._worker_usage_lock = threading.Lock()
         self.items: list[dict[str, Any]] = []
         self.transcript_sha: str = ""
         self.saved_len: int = 0             # number of items in the transcript.json we last wrote
@@ -1103,6 +1104,16 @@ class Agent:
         if not meta:
             return False
         self.meta.update(meta)
+        if "subagent_cost_usd" in meta and "subagent_usage" not in meta:
+            # Earlier sessions saved the spend on the parent but kept worker tokens in worker metadata only.
+            usage = dict.fromkeys(_subagents.USAGE_FIELDS, 0)
+            known = True
+            for path in (self.h / "workers").glob("*/.state/meta.json"):
+                worker = read_json(path, {})
+                for key in _subagents.USAGE_FIELDS:
+                    usage[key] += worker.get(key, 0)
+                known = known and worker.get("cost_known", True)
+            self.meta["subagent_usage"] = {**usage, "cost_known": known}
         self.edited_pending = bool(self.meta.get("transcript_edit_pending"))
         p = self.h / "transcript.json"
         if p.exists():
@@ -1407,7 +1418,7 @@ class Agent:
         m["reasoning_tokens"] += reasoning
         m["cost_usd"] = round(m["cost_usd"] + cost, 6)
         if self._worker_id is not None and self._workers is not None:
-            self._workers.account(cost)
+            self._workers.account(cost, has_cost, inp, cached, out)
         m["last_context_tokens"] = inp
         self.context_est = None
         m["model_latency_s"] = round(m["model_latency_s"] + float(resp.get("_latency_s") or 0), 1)
@@ -1762,8 +1773,29 @@ class Agent:
                 pool.close()
                 self._worker_activity()
             finally:
-                self.meta["subagent_cost_usd"] = round(self.meta.get("subagent_cost_usd", 0) + pool.cost(), 6)
-                self._workers = None
+                with self._worker_usage_lock:
+                    usage = pool.usage()
+                    prior = self.meta.get("subagent_usage", {})
+                    self.meta["subagent_usage"] = {
+                        **{key: prior.get(key, 0) + usage[key] for key in _subagents.USAGE_FIELDS},
+                        "cost_known": prior.get("cost_known", True) and usage["cost_known"],
+                    }
+                    self.meta["subagent_cost_usd"] = round(self.meta.get("subagent_cost_usd", 0) + usage["cost_usd"], 6)
+                    self._workers = None
+
+    def session_usage(self) -> dict[str, Any]:
+        """Usage from the parent and its workers, without changing either agent's local accounting."""
+        with self._worker_usage_lock:
+            m = self.meta
+            prior = m.get("subagent_usage", {})
+            pool = self._workers if self._worker_id is None else None
+            live = pool.usage() if pool is not None else {}
+            return {
+                **{key: m[key] + prior.get(key, 0) + live.get(key, 0) for key in _subagents.USAGE_FIELDS},
+                "cost_usd": self._prior_cost() + live.get("cost_usd", 0),
+                "cost_known": m.get("cost_known", True) and prior.get("cost_known", True)
+                and live.get("cost_known", True),
+            }
 
     def _user_pending(self) -> bool:
         with self._inbox_lock:

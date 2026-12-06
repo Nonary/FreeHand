@@ -5965,7 +5965,7 @@ $("more").addEventListener("click", () => {
   const used = st.context_window ? `${tokens(st.context_tokens)} of ${tokens(st.context_window)} tokens in context`
     : "";
   popMenu($("more"), sessionMenu(view.session, st.title, st, $("more"), [
-    ...(used || st.cost ? [[used, st.cost].filter(Boolean).join(" · ")] : []),
+    ...(used || st.token_totals || st.cost ? [[used, st.token_totals, st.cost].filter(Boolean).join(" · ")] : []),
     ["Undo those changes", () => undo()],
     ["Go back to an earlier message", () => pickRewind()],
     ["Look inside the model's context", () => showContext()],

@@ -186,13 +186,20 @@ def viewed_note(viewed: list[dict[str, Any]]) -> str:
     return f"{len(viewed)} image{'s' if len(viewed) != 1 else ''} · {shown}"
 
 
-def cost_text(agent: Agent, long: bool = True) -> str:
-    m = agent.meta
-    if not m.get("cost_known", True) or not m["input_tokens"]:
+def cost_text(agent: Agent, long: bool = True, *, usage: dict[str, Any] | None = None) -> str:
+    totals = agent.session_usage() if usage is None else usage
+    if not (totals["input_tokens"] or totals["output_tokens"] or totals["cost_usd"]):
         return ""
-    if m.get("auth") == "chatgpt":
-        return f"≈${m['cost_usd']:.2f}" + (" at API prices" if long else "")
-    return f"${m['cost_usd']:.2f}"
+    if not totals["cost_known"]:
+        return "$?" if not long else "cost unavailable"
+    if agent.meta.get("auth") == "chatgpt":
+        return f"≈${totals['cost_usd']:.2f}" + (" at API prices" if long else "")
+    return f"${totals['cost_usd']:.2f}"
+
+
+def token_totals(usage: dict[str, Any]) -> str:
+    inp, out = usage["input_tokens"], usage["output_tokens"]
+    return f"total {kfmt(inp)} in {kfmt(out)} out" if inp or out else ""
 
 
 def model_status(cfg: dict[str, Any]) -> str:
@@ -202,13 +209,16 @@ def model_status(cfg: dict[str, Any]) -> str:
 
 def status_text(agent: Agent) -> str:
     m, cfg = agent.meta, agent.cfg
-    cached = f" ({100 * m['cached_tokens'] / m['input_tokens']:.0f}% cached)" if m["input_tokens"] else ""
-    cost = f" · {cost_text(agent)}" if cost_text(agent) else ""
+    totals = agent.session_usage()
+    cached = (f" ({totals['cached_tokens'] / totals['input_tokens']:.0%} cached)"
+              if totals["input_tokens"] else "")
+    cost = cost_text(agent, usage=totals)
     window = cfg.get("context_window")
     used = (f"{kfmt(m['last_context_tokens'])}/{kfmt(window)} ({100 * m['last_context_tokens'] / window:.0f}%)"
             if window else kfmt(m["last_context_tokens"]))
     return (f"{model_status(cfg)} · context {used} · "
-            f"session in {kfmt(m['input_tokens'])}{cached} out {kfmt(m['output_tokens'])}{cost}")
+            f"session in {kfmt(totals['input_tokens'])}{cached} out {kfmt(totals['output_tokens'])}"
+            + (f" · {cost}" if cost else ""))
 
 
 def context_share(agent: Agent) -> float | None:
@@ -218,12 +228,11 @@ def context_share(agent: Agent) -> float | None:
 
 
 def footer_parts(agent: Agent) -> tuple[str, str]:
-    """The footer around its context bar: model and effort before it, cost after."""
-    m, cfg = agent.meta, agent.cfg
-    after = []
-    if cost_text(agent, long=False) and m.get("cost_usd", 0) >= 0.01:
-        after.append(cost_text(agent, long=False))
-    return model_status(cfg), " · ".join(after)
+    """The footer around its context bar: model and effort before it, session totals after."""
+    totals = agent.session_usage()
+    after = [token_totals(totals)]
+    after.append(cost_text(agent, long=False, usage=totals))
+    return model_status(agent.cfg), " · ".join(filter(None, after))
 
 
 def key_text(env: str) -> str:
@@ -2410,15 +2419,18 @@ class Interactive:
         grid.add_column()
         window = cfg.get("context_window")
         used = m["last_context_tokens"]
-        cached = f" ({100 * m['cached_tokens'] / m['input_tokens']:.0f}% cached)" if m["input_tokens"] else ""
+        totals = self.agent.session_usage()
+        cached = (f" ({totals['cached_tokens'] / totals['input_tokens']:.0%} cached)"
+                  if totals["input_tokens"] else "")
+        cost = cost_text(self.agent, usage=totals)
         grid.add_row("Model", f"{cfg['model']} · {cfg.get('reasoning_effort')} · {cfg.get('provider') or 'openai-responses'}")
         grid.add_row("Account", plan_text(self.agent))
         grid.add_row("Credentials", " · ".join(self.credentials()) or Text("none: /login", style="warn"))
         grid.add_row("Context", f"{used:,} tokens" + (f" of {window:,} ({100 * used / window:.0f}%)" if window else ""))
         grid.add_row("This session", f"model calls {m['model_calls']} · tool calls {m['tool_calls']} · context edits "
                                      f"{m['transcript_edits']}")
-        grid.add_row("Tokens", f"in {m['input_tokens']:,}{cached} · out {m['output_tokens']:,}" +
-                     (f" · {cost_text(self.agent)}" if cost_text(self.agent) else ""))
+        grid.add_row("Tokens", f"in {totals['input_tokens']:,}{cached} · out {totals['output_tokens']:,}"
+                     + (f" · {cost}" if cost else ""))
         servers = len(mcp.servers(session.load_settings()))
         skills = len(session.skills(self.cwd, cfg.get("project_instructions", True) is not False))
         grid.add_row("Extras", f"{servers} MCP server{'s' * (servers != 1)} (/mcp) · "
@@ -2616,13 +2628,13 @@ class Interactive:
             link.append(short_path(target), style=f"accent link file://{target.resolve()}")
             self.renderer.info(link)
         elif cmd == "/usage":
-            m = self.agent.meta
-            cached = f" ({100 * m['cached_tokens'] / m['input_tokens']:.0f}% cached)" if m["input_tokens"] else ""
-            cost = f" · {cost_text(self.agent)}" if cost_text(self.agent) else ""
+            m = self.agent.session_usage()
+            cached = f" ({m['cached_tokens'] / m['input_tokens']:.0%} cached)" if m["input_tokens"] else ""
+            cost = cost_text(self.agent, usage=m)
             calls = m["model_calls"]
             self.say(f"This session: {calls} model call{'s' * (calls != 1)} · in {m['input_tokens']:,}{cached} · "
-                     f"out {m['output_tokens']:,}{cost}")
-            if m.get("auth") == "chatgpt":           # the plan's limits are ChatGPT's to show
+                     f"out {m['output_tokens']:,}" + (f" · {cost}" if cost else ""))
+            if self.agent.meta.get("auth") == "chatgpt":           # the plan's limits are ChatGPT's to show
                 self.say(f"Your ChatGPT plan's usage: {auth.USAGE_URL}", "dim")
         elif cmd == "/login":
             self.login()

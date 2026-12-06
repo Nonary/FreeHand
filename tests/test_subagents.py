@@ -371,3 +371,58 @@ def test_model_sees_limit_and_full_pool_does_not_keep_rejected_work(tmp_path):
     refused = json.loads(result(parent_calls[1], "spawn_agent", 2))
     assert not refused["accepted"] and refused["reason"] == "no_slot" and refused["available"] == 0
     assert worker_names == ["a", "revised b"]
+
+
+def test_parent_footer_counts_live_and_saved_worker_usage(tmp_path):
+    from freehand import ui
+
+    active = []
+    subject = None
+
+    def respond(req):
+        if worker(req):
+            return [say("worker result")]
+        if not mail(req):
+            return [call("spawn_agent", 1, task_name="a", message="a"), call("wait_agent", 2)]
+        active.append(subject.session_usage())
+        return [say("done")]
+
+    srv = FakeResponses([respond] * 4)
+    try:
+        root = make_session(tmp_path, srv.url, subagents=True)
+        agent_type = load_runtime(root).Agent
+        subject = agent_type(root)
+        assert subject.run() == 0
+    finally:
+        srv.close()
+    parent = meta(root)
+    child, = list((root / "workers").iterdir())
+    worker_meta = meta(child)
+    totals = subject.session_usage()
+    assert active[0]["model_calls"] == 2
+    assert active[0]["input_tokens"] == 1000 + worker_meta["input_tokens"]
+    assert worker_meta["cost_usd"] < active[0]["cost_usd"] < totals["cost_usd"]
+    for field in ("input_tokens", "cached_tokens", "output_tokens", "model_calls"):
+        assert totals[field] == parent[field] + worker_meta[field]
+    assert totals["cost_usd"] == pytest.approx(parent["cost_usd"] + worker_meta["cost_usd"], abs=1e-6)
+    assert ui.token_totals(totals) in ui.footer_parts(subject)[1]
+    assert f"${totals['cost_usd']:.2f}" in ui.footer_parts(subject)[1]
+    assert subject.meta["last_context_tokens"] == 1002  # Only the most recent parent request.
+
+    resumed = agent_type(root)
+    assert resumed.start() and resumed.session_usage() == totals
+    parent.pop("subagent_usage")
+    (root / ".state" / "meta.json").write_text(json.dumps(parent), encoding="utf-8")
+    legacy = agent_type(root)
+    assert legacy.start() and legacy.session_usage() == totals
+
+
+def test_unpriced_worker_usage_does_not_display_a_partial_cost_as_total(tmp_path):
+    from freehand import ui
+
+    root = tmp_path / "usage"
+    agent = load_runtime(root).Agent(root)
+    agent.meta.update(input_tokens=123, output_tokens=45, cost_usd=0.42,
+                      subagent_usage={"input_tokens": 100, "output_tokens": 12, "cost_known": False})
+    assert ui.footer_parts(agent)[1] == "total 223 in 57 out · $?"
+    assert ui.cost_text(agent) == "cost unavailable"

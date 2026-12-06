@@ -44,6 +44,7 @@ from freehand import (__version__, brand, cli, connections, export, hooks, input
 from freehand.runtime import auth, providers
 from freehand.runtime import compaction
 from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_mime, image_part, plan_signs
+from freehand.runtime.subagents import TOOL_NAMES as SUBAGENT_TOOLS
 from freehand.snapshots import SnapshotConflict, SnapshotError, Snapshots
 from freehand.terminal_theme import TerminalTheme
 
@@ -1017,7 +1018,7 @@ class Renderer:
             self.output_lines(body, "" if self.live or ok else status)
             self.last_output = (head, result)
         else:
-            ok = name == "subagent" and result.startswith("{")
+            ok = name in SUBAGENT_TOOLS and result.startswith("{")
             self.result(name, args, ok, result.splitlines()[:3])
 
     def end_group(self) -> None:

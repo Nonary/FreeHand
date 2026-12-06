@@ -1,4 +1,4 @@
-"""Exercise workers against an offline model server, including real shell and cancellation paths."""
+"""Offline model-server tests for v2 agent tools and the worker scheduler."""
 from __future__ import annotations
 
 import json
@@ -16,178 +16,224 @@ def tools(req):
     return [spec["name"] for spec in req["tools"]]
 
 
+def worker(req):
+    return "send_message" in tools(req) and "spawn_agent" not in tools(req)
+
+
 def text(req):
     return [part["text"] for item in req["input"] if item.get("role") == "user" for part in item["content"]]
 
 
-def result(req, k):
-    return next(i["output"] for i in req["input"] if i.get("call_id") == f"call_subagent_{k}"
+def mail(req):
+    return [row for message in text(req) if message.startswith("[subagent mailbox]\n")
+            for row in json.loads(message.split("\n", 1)[1])]
+
+
+def result(req, name, k):
+    return next(i["output"] for i in req["input"] if i.get("call_id") == f"call_{name}_{k}"
                 and i["type"] == "function_call_output")
 
 
-def test_global_setting_is_opt_in_for_new_sessions(tmp_path, monkeypatch):
-    monkeypatch.setattr(session, "load_settings", lambda: {})
-    assert not session.new_config(tmp_path, interactive=True).get("subagents")
-    monkeypatch.setattr(session, "load_settings", lambda: {"subagents": True})
-    assert session.new_config(tmp_path, interactive=True)["subagents"] is True
-    assert session.new_config(tmp_path, interactive=False)["subagents"] is True
+def test_global_thread_setting(tmp_path, monkeypatch):
+    monkeypatch.setattr(session, "load_settings", lambda: {"subagents": True, "max_subagent_threads": 2})
+    for interactive in (True, False):
+        cfg = session.new_config(tmp_path, interactive=interactive)
+        assert cfg["subagents"] is True and cfg["max_subagent_threads"] == 2
 
 
-@pytest.mark.parametrize("config", [{}, {"subagents": "true"}, {"subagents": True, "max_cost_usd": 1}])
-def test_worker_tool_is_not_available_without_valid_opt_in_or_with_cost_cap(tmp_path, config):
-    srv = FakeResponses([[call("subagent", 1, action="spawn", message="do not run")], [say("done")]])
+@pytest.mark.parametrize("config", [{}, {"subagents": "true"}, {"subagents": True, "max_subagent_threads": 0},
+                                    {"subagents": True, "max_subagent_threads": True}])
+def test_worker_tool_requires_valid_opt_in(tmp_path, config):
+    srv = FakeResponses([[call("spawn_agent", 1, task_name="lookup", message="do not run")], [say("done")]])
     try:
         root = make_session(tmp_path, srv.url, **config)
         assert load_runtime(root).Agent(root).run() == 0
     finally:
         srv.close()
     assert [tools(req) for req in srv.requests] == [["bash"], ["bash"]]
-    assert result(srv.requests[-1], 1) == "unknown tool subagent"
+    assert result(srv.requests[-1], "spawn_agent", 1) == "unknown tool spawn_agent"
     assert not (root / "workers").exists()
 
 
-@pytest.mark.parametrize("late", [False, True])
-def test_worker_round_trip_and_followup(tmp_path, late):
-    release = threading.Event()
-    worker_requests = []
-    messages = []
-    seen = {}
+@pytest.mark.parametrize("limit", [1, 2])
+def test_limit_queues_and_reuses_slots_instead_of_capping_total_spawns(tmp_path, limit):
+    started = []
+    statuses = []
+    peak = 0
+    released = threading.Event()
+    enough_started = threading.Event()
+    lock = threading.Lock()
+    in_flight = 0
+    names = list("abcde")
     parent_calls = 0
-    last_wait = None
 
     def respond(req):
-        nonlocal parent_calls, last_wait
-        if "send_to_parent" in tools(req):
-            worker_requests.append(req)
-            if len(worker_requests) == 1:
-                release.wait(5)
-                if late:
-                    return [say("initial result before queued message")]
-                return [call("send_to_parent", 1, message="worker progress"),
-                        call("bash", 2, command="echo shared > worker.txt"),
-                        call("subagent", 3, action="spawn", message="no recursion")]
-            if "Message from the parent agent:\nfollow-up" in text(req):
-                return [say("follow-up result")]
-            return [say("worker result")]
+        nonlocal parent_calls, peak, in_flight
+        if worker(req):
+            name = text(req)[0].splitlines()[-1]
+            with lock:
+                in_flight += 1
+                peak = max(peak, in_flight)
+                started.append(name)
+                if len(started) == limit:
+                    enough_started.set()
+            released.wait(5)
+            with lock:
+                in_flight -= 1
+            return [say(f"result {name}")]
         parent_calls += 1
         if parent_calls == 1:
-            return [call("subagent", 1, action="spawn", message="check the files")]
-        spawned = json.loads(result(req, 1))
-        wid = spawned["id"]
+            return [call("spawn_agent", k, task_name=name, message=name, queue=True) for k, name in enumerate(names, 1)]
         if parent_calls == 2:
-            seen["spawned"] = spawned
-            return [call("subagent", 2, action="send", id=wid, message="extra details"),
-                    call("subagent", 3, action="status")]
+            enough_started.wait(5)
+            return [call("list_agents", 1)]
         if parent_calls == 3:
-            seen["send"] = json.loads(result(req, 2))
-            seen["list"] = json.loads(result(req, 3))
-            release.set()
-        elif "second" in seen:
-            seen["close"] = json.loads(result(req, 5))
-            return [say("parent result")]
-        elif last_wait is not None:
-            status = json.loads(result(req, last_wait))
-            messages.extend(status["messages"])
-            if status["state"] == "completed":
-                if "first" not in seen:
-                    seen["first"] = status
-                    last_wait = None
-                    return [call("subagent", 4, action="send", id=wid, message="follow-up")]
-                seen["second"] = status
-                return [call("subagent", 5, action="close", id=wid)]
-        else:
-            seen["followup_sent"] = json.loads(result(req, 4))
-        last_wait = 100 + parent_calls
-        return [call("subagent", last_wait, action="wait", id=wid, timeout_s=1)]
+            statuses.append(json.loads(result(req, "list_agents", 1)))
+            released.set()
+        if {m["from"] for m in mail(req) if m.get("state") == "completed"} == set(names):
+            return [say("all work received")]
+        return [call("wait_agent", parent_calls, timeout_ms=1000)]
+
+    srv = FakeResponses([respond] * 30)
+    try:
+        root = make_session(tmp_path, srv.url, subagents=True, max_subagent_threads=limit, max_turns=20)
+        assert load_runtime(root).Agent(root).run() == 0
+    finally:
+        released.set()
+        srv.close()
+    assert meta(root)["finish_summary"] == "all work received"
+    assert peak == limit and set(started) == set(names) and len(started) == len(names)
+    if limit == 1:
+        assert started == names
+    assert statuses[0]["running"] == limit and statuses[0]["queued"] == len(names) - limit
+    assert statuses[0]["max_threads"] == limit
+    assert {a["task_name"] for a in statuses[0]["agents"] if a["state"] == "queued"} == set(names[limit:])
+
+
+def test_messages_to_idle_workers_do_not_start_turns_but_followups_do(tmp_path):
+    worker_calls = {"a": [], "b": []}
+    parent_calls = []
+    phase = "spawn_a"
+
+    def respond(req):
+        nonlocal phase
+        if worker(req):
+            name = text(req)[0].splitlines()[-1]
+            worker_calls[name].append(req)
+            if name == "a":
+                if len(worker_calls[name]) == 1:
+                    return [say("a idle")]
+                return [say("a followed up")]
+            if len(worker_calls["b"]) == 1:
+                return [call("send_message", 1, target="a", message="peer mail"),
+                        call("send_message", 2, target="parent", message="parent mail"),
+                        call("spawn_agent", 3, task_name="nested", message="do not run")]
+            return [say("b idle")]
+        parent_calls.append(req)
+        k = len(parent_calls)
+        if phase == "spawn_a":
+            phase = "await_a"
+            return [call("spawn_agent", 1, task_name="a", message="a")]
+        if phase == "await_a" and any(m.get("result") == "a idle" for m in mail(req)):
+            phase = "await_b"
+            return [call("send_message", 1, target="a", message="parent to idle"),
+                    call("spawn_agent", 2, task_name="b", message="b")]
+        if phase == "await_b" and any(m.get("result") == "b idle" for m in mail(req)):
+            phase = "check_idle"
+            return [call("list_agents", 2, path_prefix="a")]
+        if phase == "check_idle":
+            phase = "await_followup"
+            return [call("followup_task", 3, target="a", message="continue a")]
+        if phase == "await_followup" and any(m.get("result") == "a followed up" for m in mail(req)):
+            return [say("parent done")]
+        return [call("wait_agent", k, timeout_ms=1000)]
 
     srv = FakeResponses([respond] * 40)
     try:
-        root = make_session(tmp_path, srv.url, subagents=True, max_turns=20)
+        root = make_session(tmp_path, srv.url, subagents=True, max_subagent_threads=1)
         assert load_runtime(root).Agent(root).run() == 0
     finally:
-        release.set()
         srv.close()
-    assert meta(root)["finish_summary"] == "parent result"
-    assert seen["send"]["accepted"] and seen["followup_sent"]["accepted"]
-    assert seen["list"]["workers"] == [{"id": seen["spawned"]["id"], "state": "running", "unread": 0}]
-    assert seen["first"]["result"] == "worker result" and seen["second"]["result"] == "follow-up result"
-    assert seen["close"]["state"] == "closed"
-    assert messages == ([] if late else ["worker progress"])
-    assert text(worker_requests[0]) == ["Task from the parent agent:\ncheck the files"]
-    assert "Message from the parent agent:\nextra details" in text(worker_requests[1])
-    assert all(tools(req) == ["bash", "send_to_parent"] for req in worker_requests)
-    directory = Path(seen["spawned"]["session_dir"])
-    assert directory.parent == root / "workers"
-    assert str(directory / "transcript.json") in worker_requests[0]["instructions"]
-    assert "follow-up result" in (directory / "log" / "result.md").read_text()
-    assert not any("initial result" in str(item) for item in transcript(root))
-    if not late:
-        assert "unknown tool subagent" == result(worker_requests[1], 3)
-        assert (tmp_path / "work" / "worker.txt").read_text() == "shared\n"
+    assert meta(root)["finish_summary"] == "parent done"
+    assert len(worker_calls["a"]) == len(worker_calls["b"]) == 2
+    assert tools(worker_calls["a"][0]) == ["bash", "send_message", "list_agents"]
+    assert text(worker_calls["a"][0]) == ["Task from the parent agent:\na"]
+    assert "Follow-up from parent:\ncontinue a" in text(worker_calls["a"][1])
+    assert mail(worker_calls["a"][1]) == [{"from": "parent", "kind": "message", "message": "parent to idle"},
+                                           {"from": "b", "kind": "message", "message": "peer mail"}]
+    assert any(m.get("message") == "parent mail" for m in mail(parent_calls[-1]))
+    listed = next(result(req, "list_agents", 2) for req in reversed(parent_calls))
+    assert [a["state"] for a in json.loads(listed)["agents"]] == ["completed"]
+    assert "not available" in result(worker_calls["b"][1], "spawn_agent", 3)
 
 
-@pytest.mark.parametrize("close", [False, True])
-def test_parent_finish_or_close_cancels_worker_bash(tmp_path, close):
-    markers = [tmp_path / "work" / name for name in ("a", "b")]
-    ready = []
+def test_interrupt_releases_slot_and_followup_reuses_worker(tmp_path):
+    marker = tmp_path / "work" / "started"
+    phases = []
+    started = []
+    parent_calls = []
 
     def respond(req):
-        if "send_to_parent" in tools(req):
-            name = "a" if text(req)[0].endswith(" a") else "b"
-            return [call("bash", 1, command=f'echo "$FREEHAND_SESSION" > {name}; exec sleep 60')]
-        if not any(i.get("type") == "function_call_output" for i in req["input"]):
-            return [call("subagent", 1, action="spawn", message="start a"),
-                    call("subagent", 2, action="spawn", message="start b")]
-        if not ready:
+        if worker(req):
+            name = text(req)[0].splitlines()[-1]
+            started.append(name)
+            if name == "a" and not any("resume a" in t for t in text(req)):
+                return [call("bash", 1, command='echo "$FREEHAND_SESSION" > started; exec sleep 60')]
+            return [say(f"finished {name}")]
+        parent_calls.append(req)
+        k = len(parent_calls)
+        if k == 1:
+            return [call("spawn_agent", i, task_name=name, message=name, queue=True) for i, name in enumerate("abc", 1)]
+        if k == 2:
             deadline = time.monotonic() + 5
-            while not all(p.exists() and p.stat().st_size for p in markers) and time.monotonic() < deadline:
+            while not marker.exists() and time.monotonic() < deadline:
                 time.sleep(0.01)
-            ready.append(all(p.exists() for p in markers))
-            if close:
-                wid = json.loads(result(req, 1))["id"]
-                return [call("subagent", 3, action="close", id=wid)]
-        return [say("parent finished")]
+            return [call("interrupt_agent", 1, target="b"), call("interrupt_agent", 2, target="a")]
+        if not phases and (any(m["from"] == "a" and m.get("state") == "interrupted" for m in mail(req))):
+            phases.append("resume")
+            return [call("followup_task", 1, target="a", message="resume a", queue=True)]
+        if {m["from"] for m in mail(req) if m.get("state") == "completed"} == {"a", "c"}:
+            return [say("done")]
+        return [call("wait_agent", k, timeout_ms=1000)]
 
-    srv = FakeResponses([respond] * 10)
+    srv = FakeResponses([respond] * 30)
     try:
-        root = make_session(tmp_path, srv.url, subagents=True, bash_timeout_s=10)
-        start = time.monotonic()
+        root = make_session(tmp_path, srv.url, subagents=True, max_subagent_threads=1, max_turns=18)
         assert load_runtime(root).Agent(root).run() == 0
-        assert time.monotonic() - start < 8
     finally:
         srv.close()
-    assert ready == [True]
-    roots = {Path(marker.read_text().strip()) for marker in markers}
-    assert len(roots) == 2
-    assert all(worker.parent == root / "workers" and meta(worker)["status"] == "closed" for worker in roots)
-    if close:
-        parent = next(req for req in reversed(srv.requests) if "subagent" in tools(req))
-        assert json.loads(result(parent, 3))["state"] == "closed"
+    assert meta(root)["finish_summary"] == "done"
+    assert started == ["a", "c", "a"]
+    assert json.loads(result(parent_calls[-1], "interrupt_agent", 1))["previous_state"] == "queued"
+    assert json.loads(result(parent_calls[-1], "interrupt_agent", 2))["previous_state"] == "running"
+    worker_root = Path(marker.read_text().strip())
+    assert worker_root.parent == root / "workers" and meta(worker_root)["finish_summary"] == "finished a"
+    pairs = [item for item in transcript(worker_root) if item.get("type") == "function_call_output"]
+    assert pairs and pairs[0]["call_id"] == "call_bash_1"
 
 
-def test_interrupt_during_wait_cancels_open_worker_request(tmp_path):
-    waiting = threading.Event()
-    in_request = threading.Event()
-    release = threading.Event()
-    stopped = threading.Event()
+def test_parent_interrupt_cancels_worker_request_and_drops_queue(tmp_path):
+    waiting, in_request, release, stopped = (threading.Event() for _ in range(4))
+    tasks = []
 
     def respond(req):
-        if "send_to_parent" in tools(req):
+        if worker(req):
+            tasks.append(text(req)[0].splitlines()[-1])
             in_request.set()
             release.wait(8)
             return [say("not delivered")]
         if not any(i.get("type") == "function_call_output" for i in req["input"]):
-            return [call("subagent", 1, action="spawn", message="make a model call")]
-        return [call("subagent", 2, action="wait", id=json.loads(result(req, 1))["id"], timeout_s=60)]
+            return [call("spawn_agent", i, task_name=name, message=name, queue=True) for i, name in enumerate("ab", 1)]
+        return [call("wait_agent", 3, timeout_ms=60000)]
 
-    srv = FakeResponses([respond] * 10)
-    root = make_session(tmp_path, srv.url, subagents=True)
+    srv = FakeResponses([respond] * 12)
+    root = make_session(tmp_path, srv.url, subagents=True, max_subagent_threads=1)
     runtime = load_runtime(root)
     agent = runtime.Agent(root)
     agent.start()
 
     def observe(kind, data):
-        if kind == "tool_start" and data["args"].get("action") == "wait":
+        if kind == "tool_start" and data["name"] == "wait_agent":
             waiting.set()
 
     def submit():
@@ -204,7 +250,8 @@ def test_interrupt_during_wait_cancels_open_worker_request(tmp_path):
         assert waiting.wait(5) and in_request.wait(5)
         agent.cancel()
         assert stopped.wait(5)
-        assert meta(next((root / "workers").iterdir()))["status"] == "closed"
+        assert tasks == ["a"]
+        assert meta(next((root / "workers").iterdir()))["status"] == "interrupted"
         assert agent._workers is None
     finally:
         agent.cancel()
@@ -213,31 +260,101 @@ def test_interrupt_during_wait_cancels_open_worker_request(tmp_path):
         srv.close()
 
 
-def test_worker_error_is_reported_and_id_expires_after_parent_turn(tmp_path):
-    parent_calls = []
-
+def test_optional_cost_guard_counts_worker_usage_without_disabling_tools(tmp_path):
     def respond(req):
-        if "send_to_parent" in tools(req):
-            return []
-        parent_calls.append(req)
-        if len(parent_calls) == 1:
-            return [call("subagent", 1, action="spawn", message="run the failing worker")]
-        wid = json.loads(result(req, 1))["id"]
-        if len(parent_calls) == 2:
-            return [call("subagent", 2, action="wait", id=wid)]
-        if len(parent_calls) == 4:
-            return [call("subagent", 3, action="status", id=wid)]
-        return [say("parent replied")]
+        if worker(req):
+            return [say("worker result")]
+        if not any(i.get("type") == "function_call_output" for i in req["input"]):
+            return [call("spawn_agent", 1, task_name="a", message="a"), call("wait_agent", 2)]
+        return [say("should be over budget")]
 
-    srv = FakeResponses([respond] * 10)
+    srv = FakeResponses([respond] * 8)
     try:
-        root = make_session(tmp_path, srv.url, subagents=True)
-        agent = load_runtime(root).Agent(root)
-        agent.start()
-        assert agent.submit("start work") == ("replied", "parent replied")
-        assert agent.submit("check the old worker") == ("replied", "parent replied")
+        root = make_session(tmp_path, srv.url, subagents=True, max_cost_usd=0.008)
+        assert load_runtime(root).Agent(root).run() == 0
     finally:
         srv.close()
-    failed = json.loads(result(parent_calls[2], 2))
-    assert failed["state"] == "error" and "no final answer" in failed["result"]
-    assert result(parent_calls[4], 3) == "subagent: id must name a worker spawned in this turn"
+    m = meta(root)
+    assert m["status"] == "stopped_max_cost" and len(srv.requests) == 2
+    assert m["cost_usd"] < 0.008 <= m["cost_usd"] + m["subagent_cost_usd"]
+
+
+def test_followup_received_during_final_response_is_queued_for_same_worker(tmp_path):
+    entered, release = threading.Event(), threading.Event()
+    worker_calls = []
+    parent_calls = 0
+
+    def respond(req):
+        nonlocal parent_calls
+        if worker(req):
+            worker_calls.append(req)
+            if len(worker_calls) == 1:
+                entered.set()
+                release.wait(5)
+                return [say("first result")]
+            return [say("final result")]
+        parent_calls += 1
+        if parent_calls == 1:
+            return [call("spawn_agent", 1, task_name="a", message="a")]
+        if parent_calls == 2:
+            entered.wait(5)
+            return [call("followup_task", 1, target="a", message="late task")]
+        if parent_calls == 3:
+            release.set()
+        if any(m.get("result") == "final result" for m in mail(req)):
+            return [say("done")]
+        return [call("wait_agent", parent_calls, timeout_ms=1000)]
+
+    srv = FakeResponses([respond] * 20)
+    try:
+        root = make_session(tmp_path, srv.url, subagents=True, max_subagent_threads=1, max_turns=15)
+        assert load_runtime(root).Agent(root).run() == 0
+    finally:
+        release.set()
+        srv.close()
+    assert meta(root)["finish_summary"] == "done"
+    assert len(worker_calls) == 2 and "Follow-up from parent:\nlate task" in text(worker_calls[1])
+
+
+def test_model_sees_limit_and_full_pool_does_not_keep_rejected_work(tmp_path):
+    release = threading.Event()
+    worker_names = []
+    parent_calls = []
+    phase = "before_limit"
+
+    def respond(req):
+        nonlocal phase
+        if worker(req):
+            name = text(req)[0].splitlines()[-1]
+            worker_names.append(name)
+            if name == "a":
+                release.wait(5)
+            return [say(f"result {name}")]
+        parent_calls.append(req)
+        if phase == "before_limit":
+            phase = "full"
+            return [call("spawn_agent", 1, task_name="a", message="a"),
+                    call("spawn_agent", 2, task_name="b", message="stale b")]
+        if phase == "full":
+            phase = "wait_for_a"
+            release.set()
+        if phase == "wait_for_a" and any(m.get("result") == "result a" for m in mail(req)):
+            phase = "wait_for_b"
+            return [call("spawn_agent", 3, task_name="b", message="revised b")]
+        if phase == "wait_for_b" and any(m.get("result") == "result revised b" for m in mail(req)):
+            return [say("done")]
+        return [call("wait_agent", len(parent_calls), timeout_ms=1000)]
+
+    srv = FakeResponses([respond] * 24)
+    try:
+        root = make_session(tmp_path, srv.url, subagents=True, max_subagent_threads=1, max_turns=15)
+        assert load_runtime(root).Agent(root).run() == 0
+    finally:
+        release.set()
+        srv.close()
+    assert meta(root)["finish_summary"] == "done"
+    first_spawn = next(t for t in parent_calls[0]["tools"] if t["name"] == "spawn_agent")
+    assert "Worker limit: 1 at once" in first_spawn["description"]
+    refused = json.loads(result(parent_calls[1], "spawn_agent", 2))
+    assert not refused["accepted"] and refused["reason"] == "no_slot" and refused["available"] == 0
+    assert worker_names == ["a", "revised b"]

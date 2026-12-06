@@ -229,16 +229,22 @@ When disabled, neither the extra prompt nor new reminders are added; earlier con
 ### Subagents (opt-in)
 
 Set `"subagents": true` in `~/.freehand/config.json` for new sessions, or in an existing session's `config.json`
-while it is closed. The model can then use `subagent` to spawn a worker, send it a message or follow-up, list and
-check workers, wait for a message or result, and close a worker. Workers can send progress or questions back;
-checking or waiting on a specific worker reads its pending messages. No worker is started automatically.
+while it is closed. Set `"max_subagent_threads": 4` (the default) to cap concurrent workers in each parent session.
+Use any positive integer, for example `1` to run workers one at a time. The model sees this ceiling before it
+spawns and can check free slots with `list_agents`. At capacity, new work isn't accepted by default: the model can
+wait, reconsider and retry. It can explicitly pass `queue: true` for work that should still run later. Those tasks
+start in FIFO order as slots free up. Completed workers don't hold slots.
 
-Each worker starts with the parent model and provider settings, but gets only the task the parent sends, not the
-conversation history. Workers share the project's files and shell permissions; they are **not** sandboxed from each
-other. Up to four workers can be started per turn, and any still running are stopped when the parent finishes or is
-interrupted. Worker IDs are valid only in that turn. Their transcripts, logs and usage totals are kept under
-`workers/` in the parent session, separate from the parent transcript and usage totals. Subagents are unavailable
-when the session sets `max_cost_usd`, since the cap does not cover concurrent worker requests.
+Freehand uses Codex v2-style named tasks: `spawn_agent`, `send_message`, `followup_task`, `list_agents`,
+`wait_agent`, and `interrupt_agent`. Messages don't start a turn; a follow-up can. Workers can message the parent
+and one another. Messages and results arrive in the receiving agent's next model request. The parent can wait for
+any update and interrupt queued or running work without losing the worker's context.
+
+Workers start with the parent model and provider settings but not its conversation history. They share the project's
+files and shell permissions and are **not** sandboxed from each other. Queued and active work ends with the parent
+turn. Worker transcripts and usage are kept separately under `workers/` in the parent session. The optional
+`max_cost_usd` spending guard is independent of the thread limit and includes reported worker costs; it can't
+recall requests that are already in flight.
 
 ### Optional next-question suggestions (web and desktop)
 

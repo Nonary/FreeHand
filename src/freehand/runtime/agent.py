@@ -206,6 +206,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "service_tier": None,
     "progress_updates": False,
     "subagents": False,
+    "max_subagent_threads": _subagents.DEFAULT_THREADS,
     "max_output_tokens": None,
     "parallel_tool_calls": True,
     "keep_reasoning_items": True,
@@ -244,6 +245,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "service_tier": "openai-responses: processing tier sent unchanged, e.g. priority; null = omit the field",
         "progress_updates": "progress instructions and bounded silence reminders; interactive sessions default to true",
         "subagents": "allow turn-local workers with separate context and the same workdir; default false",
+        "max_subagent_threads": "maximum workers running at once (default 4)",
         "max_output_tokens": "cap on output tokens per model call; null = no cap",
         "parallel_tool_calls": "whether the model may emit several tool calls in one turn (they run in order)",
         "keep_reasoning_items": "keep encrypted reasoning items in the transcript (continuity of reasoning across turns)",
@@ -717,7 +719,7 @@ class Agent:
         self.prompt: str = ""
         self._prompt_template = "You are a coding agent.\n"
         self._workers: _subagents.Workers | None = None
-        self._report_to_parent: Callable[[str], str] | None = None
+        self._worker_id: str | None = None
         self.items: list[dict[str, Any]] = []
         self.transcript_sha: str = ""
         self.saved_len: int = 0             # number of items in the transcript.json we last wrote
@@ -769,9 +771,7 @@ class Agent:
     def tools(self) -> list[dict[str, Any]]:
         tools = tool_specs(self.user)
         if self._workers is not None:
-            tools.append(_subagents.parent_tool())
-        elif self._report_to_parent is not None:
-            tools.append(_subagents.worker_tool())
+            tools.extend(self._workers.tools(self._worker_id is not None))
         return tools
 
     # ---- files -------------------------------------------------------------------------------------------------- #
@@ -828,6 +828,9 @@ class Agent:
                     resp.close()
                 except Exception:  # noqa: BLE001
                     pass
+        pool = self._workers
+        if self._worker_id is None and pool is not None:
+            pool.stop()
 
     def _check_cancel(self) -> None:
         if self._cancel.is_set():
@@ -920,6 +923,10 @@ class Agent:
         if type(cfg["subagents"]) is not bool:
             cfg["subagents"] = False
             self.notes.append("[harness] subagents must be true or false; workers are disabled.")
+        threads = cfg["max_subagent_threads"]
+        if type(threads) is not int or threads < 1:
+            cfg["subagents"] = False
+            self.notes.append("[harness] max_subagent_threads must be a positive integer; workers are disabled.")
         self.cfg = cfg
 
     def load_prompt(self) -> None:
@@ -1392,6 +1399,8 @@ class Agent:
         m["output_tokens"] += out
         m["reasoning_tokens"] += reasoning
         m["cost_usd"] = round(m["cost_usd"] + cost, 6)
+        if self._worker_id is not None and self._workers is not None:
+            self._workers.account(cost)
         m["last_context_tokens"] = inp
         self.context_est = None
         m["model_latency_s"] = round(m["model_latency_s"] + float(resp.get("_latency_s") or 0), 1)
@@ -1511,34 +1520,31 @@ class Agent:
         return True
 
     # ---- tools ------------------------------------------------------------------------------------------------------ #
-    def _new_worker(self, worker_id: str, report: Callable[[str], str]) -> Agent:
+    def _new_worker(self, pool: _subagents.Workers, worker_id: str) -> Agent:
         root = self.h / "workers" / worker_id
         worker = Agent(root, trace_dir=self.trace.dir / "workers" / worker_id)
         write_json(root / "config.json", {**self.cfg, "subagents": False, "progress_updates": False})
         (root / "prompt.md").write_text(
             self._prompt_template + "\nYou are a worker for a parent agent, not speaking to the person. "
-            "Use send_to_parent for messages. Your final reply is your result for the parent.\n", encoding="utf-8")
+            "Use send_message to contact parent or peers. Your reply reports the result.\n", encoding="utf-8")
         worker.tools_gate = self.tools_gate
         worker.pre_bash_hook = self.pre_bash_hook
         worker.post_bash_hook = self.post_bash_hook
         worker.log_to_stderr = False
         worker.login_hint = self.login_hint
-        worker._report_to_parent = report
+        worker._workers, worker._worker_id = pool, worker_id
         worker.start()
         return worker
 
     def _run_tool(self, name: str | None, args: dict[str, Any], k: int) -> str:
         if name == "bash":
             return self.tool_bash(args, k)
-        try:
-            if name == "subagent" and self._workers is not None:
-                return json.dumps(self._workers.call(args), ensure_ascii=False)
-            if name == "send_to_parent" and self._report_to_parent is not None:
-                if args.keys() != {"message"}:
-                    raise ValueError("expected only a message argument")
-                return self._report_to_parent(_subagents.message_arg(args))
-        except ValueError as exc:
-            return f"{name}: {exc}"
+        if self._workers is not None and isinstance(name, str) and name in _subagents.TOOL_NAMES:
+            try:
+                data = self._workers.call(self._worker_id, name, args)
+                return json.dumps(data, ensure_ascii=False)
+            except ValueError as exc:
+                return f"{name}: {exc}"
         return f"unknown tool {name}"
 
     def out_path(self, k: int) -> Path:
@@ -1738,17 +1744,32 @@ class Agent:
         """Call the model and run its tools until the turn ends; returns (status, summary). A turn ends when the model
         replies without a tool call (summary = the reply; status "done" headless, "replied" interactive) or a stop
         condition is reached."""
-        # A session-wide cost cap cannot be enforced across concurrent requests with independent usage.
-        if self.cfg.get("subagents") is True and not self.cfg.get("max_cost_usd") and self._report_to_parent is None:
-            self._workers = _subagents.Workers(self._new_worker, self._check_cancel, Cancelled)
+        if self._worker_id is not None or self.cfg.get("subagents") is not True:
+            return self._run_turn(interactive)
+        pool = self._workers = _subagents.Workers(self.cfg["max_subagent_threads"], self._new_worker,
+                                                 self._check_cancel, Cancelled, self._user_pending, self._prior_cost)
         try:
             return self._run_turn(interactive)
         finally:
-            if self._workers is not None:
-                try:
-                    self._workers.close()
-                finally:
-                    self._workers = None
+            try:
+                pool.close()
+            finally:
+                self.meta["subagent_cost_usd"] = round(self.meta.get("subagent_cost_usd", 0) + pool.cost(), 6)
+                self._workers = None
+
+    def _user_pending(self) -> bool:
+        with self._inbox_lock:
+            return bool(self._inbox)
+
+    def _prior_cost(self) -> float:
+        return self.meta["cost_usd"] + self.meta.get("subagent_cost_usd", 0)
+
+    def _cost_limit_reached(self) -> bool:
+        limit = self.cfg.get("max_cost_usd")
+        if not limit:
+            return False
+        total = self._workers.total_cost() if self._workers is not None else self._prior_cost()
+        return total >= float(limit)
 
     def _run_turn(self, interactive: bool) -> tuple[str, str]:
         # Keep session-wide turn numbers while giving each run its own loop budget.
@@ -1760,7 +1781,7 @@ class Agent:
             m = self.meta
             if m["turn"] - start_turn >= int(self.cfg.get("max_turns") or 10**9):
                 return "stopped_max_turns", f"max_turns={self.cfg.get('max_turns')} reached"
-            if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):
+            if self._cost_limit_reached():
                 return "stopped_max_cost", f"max_cost_usd={self.cfg.get('max_cost_usd')} reached"
             self._check_cancel()
             self.load_transcript_if_edited()
@@ -1769,10 +1790,16 @@ class Agent:
                 self.items.append(self.provider.user([{"type": "input_text", "text": text}, *images]))
                 self.journal("user", text=text, queued=True, images=len(images))
                 self.observe("delivered", text=text, images=images)
+            if self._workers is not None:
+                updates = self._workers.take_updates(self._worker_id)
+                if updates:
+                    text = "[subagent mailbox]\n" + json.dumps(updates, ensure_ascii=False)
+                    self.items.append(self.provider.user([{"type": "input_text", "text": text}]))
+                    self.journal("subagent_mail", updates=updates)
             m["turn"] += 1
             if not overflow_compacted:
                 self.compact_context()
-            if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):
+            if self._cost_limit_reached():
                 return "stopped_max_cost", f"max_cost_usd={self.cfg.get('max_cost_usd')} reached"
             if progress is not None:
                 note = progress.note()

@@ -95,6 +95,7 @@ sharing.
 | `/init`, `/review` | ask the model to write an AGENTS.md for this repository, or to review the uncommitted changes |
 | `/context` | open the model's editable transcript in `$EDITOR` |
 | `/compact` | summarize older context now, even when automatic compaction is off |
+| `/subagents` | show worker settings; `on` or `off` toggles workers, `limit N` sets the concurrent worker cap |
 | `/autocompact` | show or change automatic compaction settings |
 | `/skills` | the skills this folder's sessions are told about |
 | `/diff` | what the files changed since your last message (`/diff all`: the whole session; `/diff PATH` for one) |

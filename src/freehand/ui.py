@@ -78,6 +78,7 @@ COMMAND_GROUPS = [
         "/login": "sign in with ChatGPT, or save an OpenAI or Anthropic API key",
         "/logout": "remove the ChatGPT sign-in or a saved API key",
         "/mcp": "your MCP servers and their tools",
+        "/subagents": "show or change worker settings (/subagents on|off or /subagents limit N)",
         "/skills": "the skills a new session here is told about",
         "/theme": "dark or light colours, or auto (the terminal's)",
         "/vim": "vim keys in the input, or back to the usual ones",
@@ -2050,6 +2051,32 @@ class Interactive:
         self.worker = threading.Thread(target=work, name="freehand-compact", daemon=True)
         self.worker.start()
 
+    def subagents(self, arg: str) -> None:
+        cfg = self.agent.cfg
+        if arg:
+            value: int | bool
+            if arg in ("on", "off"):
+                key, value = "subagents", arg == "on"
+            else:
+                parts = arg.split()
+                if len(parts) != 2 or parts[0] != "limit":
+                    self.say("Usage: /subagents [on|off|limit N]", "err")
+                    return
+                try:
+                    value = int(parts[1])
+                    if not parts[1].isdecimal() or value < 1:
+                        raise ValueError
+                except ValueError:
+                    self.say("The subagent limit must be a positive integer.", "err")
+                    return
+                key = "max_subagent_threads"
+            session.save_setting(key, value)
+            self.set_session_config(key, value)
+        state = "on" if cfg["subagents"] else "off"
+        self.say(f"Subagents: {state} · concurrent worker limit: {cfg['max_subagent_threads']}")
+        if not arg:
+            self.say("/subagents on|off · /subagents limit N · applies to this session and new sessions", "dim")
+
     def autocompact(self, arg: str) -> None:
         cfg = self.agent.cfg
         if arg:
@@ -2544,6 +2571,8 @@ class Interactive:
                 self.say("Usage: /compact", "err")
             else:
                 self.start_compaction()
+        elif cmd == "/subagents":
+            self.subagents(arg)
         elif cmd == "/autocompact":
             self.autocompact(arg)
         elif cmd == "/context":

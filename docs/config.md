@@ -228,7 +228,11 @@ When disabled, neither the extra prompt nor new reminders are added; earlier con
 
 ### Subagents (opt-in)
 
-Set `"subagents": true` in `~/.freehand/config.json` for new sessions, or in an existing session's `config.json`
+In the terminal, `/subagents` shows the current settings. Use `/subagents limit 2` to allow up to two concurrent
+workers, and `/subagents on` or `/subagents off` to enable or disable them. Changes apply to the current session
+and become defaults for new sessions. Setting a limit does not turn workers on.
+
+Alternatively, set `"subagents": true` in `~/.freehand/config.json` for new sessions, or in an existing session's `config.json`
 while it is closed. Set `"max_subagent_threads": 4` (the default) to cap concurrent workers in each parent session.
 Use any positive integer, for example `1` to run workers one at a time. The model sees this ceiling before it
 spawns and can check free slots with `list_agents`. At capacity, new work isn't accepted by default: the model can

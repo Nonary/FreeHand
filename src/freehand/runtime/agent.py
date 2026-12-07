@@ -482,6 +482,21 @@ def _edit_tokens(value: Any, out: list[tuple[str, str]]) -> None:
         out.append(("o", json.dumps(value)))
 
 
+def _image_caption_swap(before: Any, after: Any, had: set[str]) -> bool:
+    def captioned(item: Any) -> tuple[str, set[str]]:
+        tokens: list[tuple[str, str]] = []
+        _edit_tokens(item, tokens)
+        if not tokens or tokens[0][0] != "u" or any(k not in ("t", "i") for k, _ in tokens[1:]):
+            return "", set()
+        if sum(len(d) for k, d in tokens[1:] if k == "t") > VIEW_LABEL_CHARS:
+            return "", set()
+        return tokens[0][1], {d for k, d in tokens[1:] if k == "i"}
+
+    old, old_images = captioned(before)
+    new, new_images = captioned(after)
+    return old == new and bool(old_images) and bool(new_images) and new_images.isdisjoint(had)
+
+
 def viewed_images(before: list[Any], after: list[Any]) -> list[dict[str, int]] | None:
     """When an edit only puts images into the transcript, the way the prompt tells the model to view one, the new
     images' sizes; None when it changed anything else. Short labels beside the images, a user message holding them,
@@ -494,6 +509,9 @@ def viewed_images(before: list[Any], after: list[Any]) -> list[dict[str, int]] |
     added = [d for k, d in b if k == "i" and d not in had]
     if not added:
         return None
+    # Standalone screenshots can be replaced in place with a different short caption. Leave unrelated text edits visible.
+    if len(before) == len(after) and all(x == y or _image_caption_swap(x, y, had) for x, y in zip(before, after)):
+        return [image_size(d) for d in added]
     a, b = [t for t in a if t[0] != "i"], [t for t in b if t[0] != "i"]
     i, label = 0, 0
     for t in b:

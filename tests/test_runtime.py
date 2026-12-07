@@ -606,6 +606,13 @@ def test_an_edit_counts_as_viewing_images_only_when_it_adds_images_and_nothing_e
     assert mod.viewed_images(before, labelled) == [{"kb": 0, "w": 1400, "h": 954}] * 2
     swapped = [*before[:2], {"role": "user", "content": [{"type": "text", "text": "earlier"}, image]}]
     assert mod.viewed_images(before, swapped) == [{"kb": 0, "w": 1400, "h": 954}]
+    recaptioned = [*before[:2], {"role": "user", "content": [{"type": "text", "text": "next frame"}, image]}]
+    assert mod.viewed_images(before, recaptioned) == [{"kb": 0, "w": 1400, "h": 954}]
+    assert mod.viewed_images(before, [{"role": "user", "content": "rewritten"}, *recaptioned[1:]]) is None
+    assert mod.viewed_images(before, [*before[:2], {"role": "user", "content": [
+        {"type": "text", "text": "x" * (mod.VIEW_LABEL_CHARS + 1)}, image]}]) is None
+    assert mod.viewed_images(before, [*before[:2], {"role": "user", "content": [
+        {"type": "text", "text": "new caption, same image"}, shown]}]) is None
     appended = [*before, {"type": "message", "role": "user", "content": [
         {"type": "input_image", "image_url": "data:image/png;base64," + png}]}]                         # Responses
     assert mod.viewed_images(before, appended) == [{"kb": 0, "w": 1400, "h": 954}]

@@ -1234,7 +1234,7 @@
           saved.model_overrides ? JSON.stringify(saved.model_overrides, null, 2) : "", "textarea");
         overrides.input.placeholder = '{ "model-name": { "threshold_tokens": 150000 } }';
         const tuning = el("div", "settings-block");
-        tuning.append(el("h3", "", tr("When to summarize", "何时压缩")),
+        tuning.append(el("h3", "", tr("When to compact", "何时压缩")),
           card(tr("Start at", "触发阈值"), tr("Tokens in context. Empty: the window, less the headroom",
             "上下文中的 tokens。留空：窗口减去预留空间"), unit(threshold, "tokens")),
           card(tr("Headroom", "预留空间"), tr("Kept free for the model's reply", "为模型回复预留"),
@@ -1263,16 +1263,16 @@
           }
         }, "ink");
         body.replaceChildren(
-          card(tr("Summarize automatically", "自动压缩"), tr("Off: the model manages its own context. On: older "
-            + "messages are summarized once the context fills up, and the original is archived.", "关闭：模型自主管理"
-            + "上下文。开启：上下文将满时总结较早消息，并归档原文。"), toggle(enabled, (on) => {
+          card(tr("Compact automatically", "自动压缩"), tr("Off: no automatic trigger. On: the model prunes older "
+            + "context once it exceeds the threshold, and the original is archived.", "关闭：不自动触发。开启：超过阈值时，"
+            + "模型会精简较早的上下文，并归档原文。"), toggle(enabled, (on) => {
             enabled = on; tuning.hidden = !on;
-          }, tr("Summarize automatically", "自动压缩"))),
+          }, tr("Compact automatically", "自动压缩"))),
           ...(sid ? [card(tr("Apply to", "应用于"), "", target)] : []),
           tuning,
           actions("", save),
-          text(tr("A summary loses detail and costs tokens of its own. A start above the window, less the headroom, "
-            + "is capped there.", "摘要会丢失细节，并产生额外用量。超过“窗口减预留”的阈值会被截到该值。")));
+          text(tr("Compaction can lose detail and costs tokens of its own. The threshold is capped at the window "
+            + "minus the headroom.", "压缩可能丢失细节，并产生额外用量。超过“窗口减预留”的阈值会被截到该值。")));
       };
       draw();
     },

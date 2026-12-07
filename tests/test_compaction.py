@@ -1,4 +1,4 @@
-"""Opt-in summaries use only scripted APIs, and never rewrite the retained native suffix."""
+"""Model-directed context edits use scripted APIs and keep protected native messages intact."""
 from __future__ import annotations
 
 import ast
@@ -15,6 +15,13 @@ from freehand.runtime import compaction as c, providers
 
 def user(text):
     return {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
+
+
+def plan(*edits):
+    return json.dumps({"edits": [{"section": section, "summary": summary} for section, summary in edits]})
+
+
+CHECKPOINT = plan((0, "checkpoint"), (1, None))
 
 
 def history(provider="openai-responses"):
@@ -40,10 +47,10 @@ def agent(tmp_path, url="http://127.0.0.1:1", provider=providers.RESPONSES, **co
 
 
 @pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.ANTHROPIC])
-def test_summary_and_continuation_use_current_provider_and_preserve_tail(tmp_path, provider):
-    server = {providers.RESPONSES: lambda: FakeResponses([[say("checkpoint")], [say("finished")]]),
-              providers.CHAT: lambda: FakeChat([{"content": "checkpoint"}, {"content": "finished"}]),
-              providers.ANTHROPIC: lambda: FakeAnthropic([[anthropic_text("checkpoint")],
+def test_plan_and_continuation_use_current_provider_and_preserve_tail(tmp_path, provider):
+    server = {providers.RESPONSES: lambda: FakeResponses([[say(CHECKPOINT)], [say("finished")]]),
+              providers.CHAT: lambda: FakeChat([{"content": CHECKPOINT}, {"content": "finished"}]),
+              providers.ANTHROPIC: lambda: FakeAnthropic([[anthropic_text(CHECKPOINT)],
                                                         [anthropic_text("finished")]])}[provider]()
     try:
         a, _ = agent(tmp_path, server.url, provider, reasoning_effort="low")
@@ -124,38 +131,65 @@ def test_split_keeps_tool_pairs_and_native_reasoning(provider):
              call("bash", 2, command="echo next"),
              {"type": "function_call_output", "call_id": "call_bash_2", "output": "b" * 1200}]
     native = providers.convert(items, providers.RESPONSES, provider)
-    result = c.prepare(native, 200)
-    assert result and result["prefix"]
-    assert "current task" in c.serialize(result["prefix"], providers.get(provider))
-    assert "earlier task" in c.serialize(result["history"], providers.get(provider))
-    kept = c.serialize(result["kept"], providers.get(provider))
-    assert "echo next" in kept and "b" * 1200 in kept
-    assert not providers.get(provider).open_calls(result["kept"])
-    assert result["kept"] == native[result["cut"]:]
+    spans = c.sections(native, 200)
+    older = [c.serialize(native[start:end], providers.get(provider)) for start, end, edit in spans if edit]
+    assert any("earlier task" in section for section in older)
+    assert any("cat file" in section and "a" * 1000 in section for section in older)
+    protected = [c.serialize(native[start:end], providers.get(provider)) for start, end, edit in spans if not edit]
+    assert any("current task" in section for section in protected)
+    assert any("echo next" in section and "b" * 1200 in section for section in protected)
     summary_input = c.serialize(native, providers.get(provider))
     assert "do not summarize" not in summary_input and "private thought" not in summary_input
-    assert "a" * 2000 in summary_input and "a" * 2001 not in summary_input
-    assert "truncated" in summary_input
+    assert "a" * 1000 in summary_input and "a" * 1001 not in summary_input
+    assert "characters omitted" in summary_input
 
 
-def test_split_and_rolling_summary(tmp_path):
-    srv = FakeResponses([[say("updated history")], [say("task checkpoint")]])
+def test_edits_nonadjacent_sections_and_keeps_older_useful_context(tmp_path):
+    srv = FakeResponses([[say(plan((0, "updated checkpoint"), (2, None)))]])
     try:
         a, _ = agent(tmp_path, srv.url)
-        a.items = [user(c.PREFIX + "previous checkpoint" + c.SUFFIX), user("old request"),
-                   say("old answer"), user("current request"), call("bash", 1, command="cat log"),
-                   {"type": "function_call_output", "call_id": "call_bash_1", "output": "a" * 14000},
-                   call("bash", 2, command="tail log"),
-                   {"type": "function_call_output", "call_id": "call_bash_2", "output": "b" * 1200}]
+        a.items = [user(c.LEGACY_PREFIX + "previous checkpoint " + "x" * 1000 + c.SUFFIX),
+                   user("important original instructions"), say("obsolete progress " + "y" * 14000),
+                   user("new task " + "z" * 1200)]
         a.save_transcript()
+        original = a.items[:]
         assert a.compact_context()
-        assert len(srv.requests) == 2
-        assert "previous checkpoint" in str(srv.requests[0]["input"])
-        assert "current request" in str(srv.requests[1]["input"])
-        assert "updated history" in c.text(a.items[0]["content"])
-        assert "task checkpoint" in c.text(a.items[0]["content"])
+        assert len(srv.requests) == 1
+        request = str(srv.requests[0]["input"])
+        assert "previous checkpoint" in request and "new task" in request
+        assert c.text(a.items[0]["content"]) == c.PREFIX + "updated checkpoint" + c.SUFFIX
+        assert a.items[1] is original[1] and a.items[2] is original[3]
     finally:
         srv.close()
+
+
+@pytest.mark.parametrize("reply", ["not JSON", plan((2, None)), plan((True, None)), plan((0, None), (0, None)),
+                                   plan((99, None)), plan((0, " ")), plan()])
+def test_invalid_and_noop_plans_do_not_change_transcript(tmp_path, reply):
+    a, _ = agent(tmp_path)
+    original = copy.deepcopy(a.items)
+    a.call_model = lambda: {"status": "completed", "output": [say(reply)]}
+    assert not a.compact_context()
+    assert a.items == original and transcript(a.h) == original
+    assert not list(a.out_dir.glob("compaction-*.json"))
+
+
+def test_failed_threshold_attempt_does_not_run_on_every_tool_step(tmp_path):
+    a, _ = agent(tmp_path)
+    seen = []
+
+    def no_edits():
+        seen.append(a._compacting)
+        return {"status": "completed", "output": [say(plan())]}
+
+    a.call_model = no_edits
+    assert not a.compact_context()
+    assert not a.compact_context()
+    assert seen == [True]
+    assert not a.compact_context(manual=True)
+    a.items.append(user("new request " + "q" * 5000))
+    assert not a.compact_context()
+    assert seen == [True, True, True]
 
 
 @pytest.mark.parametrize("bad", ["empty", "incomplete", "refusal", "tool", "large", "error", "cancel"])
@@ -171,7 +205,7 @@ def test_failed_summary_keeps_original_context_and_settings(tmp_path, bad):
         if bad == "error":
             raise mod.ModelError(400, "summary request failed")
         output = [call("bash", 9, command="false")] if bad == "tool" else [say(
-            "" if bad == "empty" else "z" * 30000 if bad == "large" else "checkpoint")]
+            "" if bad == "empty" else "z" * 30000 if bad == "large" else CHECKPOINT)]
         return {"status": "incomplete" if bad == "incomplete" else "completed", "output": output,
                 "refusal": {"type": "refusal"} if bad == "refusal" else None,
                 "usage": {"input_tokens": 100, "output_tokens": 20}}
@@ -208,7 +242,7 @@ def test_concurrent_transcript_edit_wins(tmp_path):
     changed = [user("edit while the summary request runs")]
     def respond():
         (a.h / "transcript.json").write_text(json.dumps({"items": changed}))
-        return {"status": "completed", "output": [say("checkpoint")]}
+        return {"status": "completed", "output": [say(CHECKPOINT)]}
     a.call_model = respond
     assert not a.compact_context()
     assert a.items == changed and transcript(a.h) == changed
@@ -230,7 +264,7 @@ def test_overflow_summarizes_once_then_retries(tmp_path, error):
         seen.append(a._compacting)
         if len(seen) == 1:
             raise mod.ModelError(400, error)
-        return {"status": "completed", "output": [say("checkpoint" if a._compacting else "finished")],
+        return {"status": "completed", "output": [say(CHECKPOINT if a._compacting else "finished")],
                 "usage": {"input_tokens": 100, "output_tokens": 20}}
     a.call_model = respond
     assert a.run_turn(interactive=True) == ("replied", "finished")
@@ -244,7 +278,7 @@ def test_overflow_recovery_is_bounded_even_when_new_context_is_still_too_large(t
         seen.append(a._compacting)
         if not a._compacting:
             raise mod.ModelError(400, "prompt is too long")
-        return {"status": "completed", "output": [say("checkpoint")]}
+        return {"status": "completed", "output": [say(CHECKPOINT)]}
     a.call_model = respond
     assert a.run_turn(interactive=True)[0] == "context_full"
     assert seen == [False, True, False]
@@ -254,9 +288,9 @@ def test_overflow_recovery_is_bounded_even_when_new_context_is_still_too_large(t
 def test_no_summary_for_rate_limit_disabled_mode_or_unsplittable_history(tmp_path):
     a, mod = agent(tmp_path, compaction={"threshold_tokens": 500000})
     assert not c.overflow(mod.ModelError(429, "rate limit: input token count exceeds the maximum"))
-    assert c.prepare([user("x" * 10000)], 200) is None
+    assert not any(edit for _, _, edit in c.sections([user("x" * 10000)], 200))
     unfinished = [user("old"), call("bash", 1, command="long task")]
-    assert c.prepare(unfinished, 0) is None
+    assert not c.sections(unfinished, 0)
     a.cfg["compaction"]["enabled"] = False
     def respond():
         assert not a._compacting
@@ -283,14 +317,14 @@ def test_queued_user_text_is_not_consumed_by_summary(tmp_path):
         assert a._summary_request.cfg["mid_turn_steering"] == "off"
         assert not a._summary_request.tools
         a.queue_message("a follow-up while summarizing")
-        return {"status": "completed", "output": [say("checkpoint")]}
+        return {"status": "completed", "output": [say(CHECKPOINT)]}
     a.call_model = respond
     assert a.compact_context()
     assert a.take_inbox() == ["a follow-up while summarizing"]
 
 
 def test_summary_cost_can_stop_the_main_request(tmp_path):
-    server = FakeResponses([[say("checkpoint")]])
+    server = FakeResponses([[say(CHECKPOINT)]])
     try:
         a, _ = agent(tmp_path, server.url, max_cost_usd=0.00001)
         assert a.run_turn(interactive=True)[0] == "stopped_max_cost"
@@ -312,7 +346,7 @@ def test_summary_request_isolated_from_live_context_but_cancel_reaches_transport
         req._resp = None
         req.request_ends.append(1)
         assert a.request_ends == []
-        return {"status": "completed", "output": [say("checkpoint")]}
+        return {"status": "completed", "output": [say(CHECKPOINT)]}
     a.call_model = respond
     assert a.compact_context()
     assert a._summary_request is None
@@ -325,17 +359,18 @@ def test_parallel_tool_calls_cannot_be_cut_between_results(provider):
                                 {"type": "function_call_output", "call_id": "call_bash_1", "output": "a" * 4000},
                                 {"type": "function_call_output", "call_id": "call_bash_2", "output": "b" * 1200}],
                                providers.RESPONSES, provider)
-    result = c.prepare(native, 200)
-    assert result is not None
-    retained = c.serialize(result["kept"], providers.get(provider))
+    spans = c.sections(native, 200)
+    start, end, editable = spans[-1]
+    assert not editable
+    retained = c.serialize(native[start:end], providers.get(provider))
     assert "first" in retained and "second" in retained
-    assert "a" * 2000 in retained and "b" * 1200 in retained
-    assert not providers.get(provider).open_calls(result["kept"])
+    assert "a" * 1000 in retained and "b" * 1200 in retained
+    assert not providers.get(provider).open_calls(native[start:end])
 
 
 def test_compaction_notifications_survive_history_and_html_export(tmp_path):
     from freehand import control, export, ui
-    server = FakeResponses([[say("checkpoint")], [say("finished")]])
+    server = FakeResponses([[say(CHECKPOINT)], [say("finished")]])
     try:
         a, _ = agent(tmp_path, server.url)
         assert a.run_turn(interactive=True)[0] == "replied"
@@ -351,7 +386,7 @@ def test_compaction_notifications_survive_history_and_html_export(tmp_path):
 def test_headless_events_and_main_request_baseline_follow_compaction(tmp_path):
     import io
     from freehand.ui import JsonEvents
-    server = FakeResponses([[say("checkpoint")], [say("finished")]])
+    server = FakeResponses([[say(CHECKPOINT)], [say("finished")]])
     try:
         a, _ = agent(tmp_path, server.url)
         output = io.StringIO()

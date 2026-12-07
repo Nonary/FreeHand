@@ -57,8 +57,8 @@ COMMAND_GROUPS = [
         "/copy": "copy the model's last reply (/copy 2: the one before it; /copy code: a code block in it)",
         "/fork": "copy this conversation into a new session and go on there (also /branch)",
         "/context": "open the model's editable transcript in $EDITOR",
-        "/compact": "summarize older context now, without changing automatic compaction",
-        "/autocompact": "show or change automatic compaction settings (/autocompact on or off)",
+        "/compact": "ask the model to prune older context now",
+        "/autocompact": "show settings or enable model-driven pruning at a token threshold",
         "/thinking": "show the model's reasoning summaries (full) or leave them out",
         "/export": "save this session as a web page (or Markdown: /export notes.md)",
     }),
@@ -2103,6 +2103,9 @@ class Interactive:
         if arg:
             opts = dict(compaction.validate(cfg.get("compaction")))
             setting, _, value = arg.partition(" ")
+            if arg.isdecimal():
+                setting, value = "threshold", arg
+                opts["enabled"] = True
             budgets = {"threshold": "threshold_tokens", "reserve": "reserve_tokens", "keep": "keep_recent_tokens"}
             if arg in ("on", "off"):
                 opts["enabled"] = arg == "on"
@@ -2115,7 +2118,7 @@ class Interactive:
                              "for reserve or keep.", "err")
                     return
             else:
-                self.say("Usage: /autocompact [on|off|threshold N|threshold auto|reserve N|keep N]", "err")
+                self.say("Usage: /autocompact [N|on|off|threshold N|threshold auto|reserve N|keep N]", "err")
                 return
             session.save_setting("compaction", opts)
             self.set_session_config("compaction", opts)
@@ -2126,7 +2129,8 @@ class Interactive:
         self.say(f"Auto-compaction: {state} · effective threshold: {threshold} · reserve: {opts['reserve_tokens']:,} "
                  f"· keep recent: {opts['keep_recent_tokens']:,} tokens")
         if not arg:
-            self.say("/autocompact on|off · threshold N|auto · reserve N · keep N", "dim")
+            self.say("/autocompact N (set threshold and enable) · on|off · threshold N|auto · reserve N · keep N",
+                     "dim")
 
     def set_session_config(self, key: str, value: Any) -> None:
         self.agent.cfg[key] = value

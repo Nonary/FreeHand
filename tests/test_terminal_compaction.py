@@ -11,7 +11,7 @@ from rich.console import Console
 from fakes import FakeResponses, say
 from freehand import session, ui
 from freehand.runtime import agent as runtime
-from test_compaction import history
+from test_compaction import CHECKPOINT, history
 
 
 def terminal(cwd, **settings):
@@ -22,9 +22,9 @@ def terminal(cwd, **settings):
     return ui.Interactive(h, cwd, console=Console(file=output, width=140)), output
 
 
-def test_manual_summary_with_auto_off(tmp_path, monkeypatch):
+def test_manual_compaction_with_auto_off(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
-    srv = FakeResponses([[say("checkpoint")]])
+    srv = FakeResponses([[say(CHECKPOINT)]])
     try:
         app, output = terminal(tmp_path, api_base=srv.url, context_window=100_000,
                                compaction={"enabled": False, "keep_recent_tokens": 200, "threshold_tokens": 90_000})
@@ -52,7 +52,7 @@ def test_compact_empty_session_then_cancel_busy_compaction(tmp_path, monkeypatch
     app, output = terminal(tmp_path)
     app.handle("/compact")
     app.worker.join(5)
-    assert "no older history can be safely summarized" in output.getvalue()
+    assert "no older context can be safely pruned" in output.getvalue()
     assert not app.busy
 
     started = threading.Event()
@@ -96,7 +96,16 @@ def test_autocompact_reports_effective_values_and_saves(tmp_path):
     assert session.read_settings()["compaction"] == {**expected, "threshold_tokens": None, "enabled": False}
 
 
-def test_manual_summary_does_not_run_while_another_process_holds_the_session(tmp_path):
+def test_autocompact_numeric_shortcut_enables_and_sets_threshold(tmp_path):
+    app, output = terminal(tmp_path, context_window=100_000)
+    original = app.agent.cfg["compaction"]
+    app.handle("/autocompact 50000")
+    assert app.agent.cfg["compaction"] == {**original, "enabled": True, "threshold_tokens": 50_000}
+    assert session.read_settings()["compaction"] == app.agent.cfg["compaction"]
+    assert "Auto-compaction: on · effective threshold: 50,000 tokens" in output.getvalue()
+
+
+def test_manual_compaction_does_not_run_while_another_process_holds_the_session(tmp_path):
     if runtime.fcntl is None:
         pytest.skip("session locking needs flock")
     app, output = terminal(tmp_path)

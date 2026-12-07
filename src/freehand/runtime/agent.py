@@ -755,6 +755,7 @@ class Agent:
         self._req: int | None = None                    # the request being sent in this attempt (trace number)
         self._summary = ""                              # the reasoning summary part being streamed
         self._compacting = False
+        self._auto_compact_attempt: tuple[Any, ...] | None = None
         self._summary_request: Any = None
         self.request_ends: list[int] = []               # message counts of the last requests (Claude cache points)
         self.observer: Callable[[str, dict[str, Any]], Any] | None = None   # a display: model calls, tools, edits, logs
@@ -1444,7 +1445,7 @@ class Agent:
         self.observe(kind, **fields)
 
     def compact_now(self) -> bool:
-        """Summarize between turns without changing the automatic compaction setting."""
+        """Ask the model to prune context without changing the automatic setting."""
         with self._session_lock():
             self._check_cancel()
             self.sync()
@@ -1454,61 +1455,70 @@ class Agent:
     def compact_context(self, *, force: bool = False, manual: bool = False) -> bool:
         opts = _compaction.settings(self.cfg)
         if not (manual or opts["enabled"]):
+            self._auto_compact_attempt = None
             return False
         before = _compaction.context_tokens(self)
         limit = _compaction.threshold(self.cfg, opts)
-        if not (force or manual) and (limit is None or before <= limit):
-            return False
-        prepared = _compaction.prepare(self.items, opts["keep_recent_tokens"])
-        if prepared is None:
+        auto = not (force or manual)
+        key = (self.provider.name, self.cfg.get("model"), limit, opts["keep_recent_tokens"])
+        if auto:
+            if limit is None or before <= limit:
+                self._auto_compact_attempt = None
+                return False
+            # Don't pay for another edit at each tool step if the context couldn't get below the threshold.
+            last = self._auto_compact_attempt
+            if last and last[:-1] == key and before < last[-1] + min(8192, max(1024, limit // 10)):
+                return False
+        spans = _compaction.sections(self.items, opts["keep_recent_tokens"])
+        if not any(editable for _, _, editable in spans):
             if manual:
-                self.compaction_event("compaction_failed", error="no older history can be safely summarized")
+                self.compaction_event("compaction_failed", error="no older context can be safely pruned")
             return False
         reason = "manual" if manual else "overflow" if force else "threshold"
+        # Aim below the trigger so ordinary work can continue before the next compaction.
+        target = max(1, before - limit + min(8192, limit // 10)) if limit is not None and not manual else None
         self._check_cancel()
         original, original_cfg = self.items, self.cfg
         last_context, context_est = self.meta["last_context_tokens"], self.context_est
         original_sha = self.transcript_sha
         self.observe("compaction_start", tokens_before=before, reason=reason)
-        summary = ""
+        if auto:
+            self._auto_compact_attempt = (*key, before)
         try:
             self._compacting = True
             request = self._summary_request = _compaction.SummaryRequest(self)
-            parts = []
-            tasks = [(prepared["history"], prepared["previous"], False)]
-            if prepared["prefix"]:
-                tasks.append((prepared["prefix"], "", True))
-            for messages, previous, split in tasks:
-                if not messages and not previous:
-                    continue
-                content = _compaction.prompt(messages, self.provider, previous, split)
+            previews = [_compaction.serialize(original[start:end], self.provider) for start, end, _ in spans]
+            sizes = [_compaction.estimate(original[start:end]) for start, end, _ in spans]
+            output_cap = int(original_cfg.get("max_output_tokens") or 16384)
+            window = original_cfg.get("context_window")
+            for preview_limit in (8000, 4000, 2000, 1000, 500, 250, 128):
+                content = _compaction.prompt(spans, sizes, target, previews, preview_limit)
                 request.items = [self.provider.user([{"type": "input_text", "text": content}])]
-                cap = int(original_cfg.get("max_output_tokens") or 16384)
-                window = original_cfg.get("context_window")
+                cap = output_cap
                 if window:
                     cap = min(cap, int(window) - _compaction.estimate(request.items)
                               - _compaction.estimate(request.prompt) - 1024)
-                if cap < 256:
-                    raise ValueError("not enough context space to generate a summary")
-                extra = dict(original_cfg.get("request_extra") or {})
-                for key in ("tools", "tool_choice", "parallel_tool_calls", "messages", "input", "system",
-                            "instructions", "max_tokens", "max_completion_tokens", "max_output_tokens",
-                            "response_format", "text"):
-                    extra.pop(key, None)
-                request.cfg = {**original_cfg, "max_output_tokens": cap, "mid_turn_steering": "off",
-                               "parallel_tool_calls": True, "request_extra": extra}
-                resp = self.call_model()
-                self.account(resp)
-                self.meta["last_context_tokens"], self.context_est = last_context, context_est
-                _, calls, reply = self.provider.digest(resp, False)
-                if (resp.get("status") != "completed" or calls or not reply.strip()
-                        or resp.get("refusal") or resp.get("stop_reason") == "refusal"
-                        or any(p.get("type") == "refusal" for item in resp.get("output") or []
-                               if isinstance(item, dict) for p in item.get("content") or []
-                               if isinstance(p, dict))):
-                    raise ValueError("the summary was empty, incomplete, refused, or contained tool calls")
-                parts.append(("## Current Task (Early Messages)\n" if split else "") + reply.strip())
-            summary = "\n\n".join(parts)
+                if cap >= min(output_cap, 2048) or not window:
+                    break
+            if cap < 256:
+                raise ValueError("not enough context space to plan an edit")
+            extra = dict(original_cfg.get("request_extra") or {})
+            for key_name in ("tools", "tool_choice", "parallel_tool_calls", "messages", "input", "system",
+                             "instructions", "max_tokens", "max_completion_tokens", "max_output_tokens",
+                             "response_format", "text"):
+                extra.pop(key_name, None)
+            request.cfg = {**original_cfg, "max_output_tokens": cap, "mid_turn_steering": "off",
+                           "parallel_tool_calls": True, "request_extra": extra}
+            resp = self.call_model()
+            self.account(resp)
+            _, calls, reply = self.provider.digest(resp, False)
+            if (resp.get("status") != "completed" or calls or not reply.strip()
+                    or resp.get("refusal") or resp.get("stop_reason") == "refusal"
+                    or any(p.get("type") == "refusal" for item in resp.get("output") or []
+                           if isinstance(item, dict) for p in item.get("content") or []
+                           if isinstance(p, dict))):
+                raise ValueError("the edit plan was empty, incomplete, refused, or contained tool calls")
+            replacement = _compaction.apply_edits(original, spans, self.provider, reply)
         except Cancelled:
             raise
         except (ModelError, _auth.NeedLogin, ValueError, OSError) as exc:
@@ -1522,15 +1532,10 @@ class Agent:
             self.meta["last_context_tokens"], self.context_est = last_context, context_est
             self.save_meta()
         self._check_cancel()
-        replacement = [self.provider.user([{"type": "input_text", "text":
-                                           _compaction.PREFIX + summary + _compaction.SUFFIX}]), *prepared["kept"]]
-        if not summary or _compaction.estimate(replacement) >= _compaction.estimate(original):
-            self.compaction_event("compaction_failed", error="the summary would not reduce the context")
-            return False
-        # A concurrent transcript edit must win over the summary of the old version.
+        # A concurrent transcript edit must win over the plan for the old version.
         self.load_transcript_if_edited()
         if self.transcript_sha != original_sha:
-            self.compaction_event("compaction_failed", error="the transcript changed while summarizing; kept the edit")
+            self.compaction_event("compaction_failed", error="the transcript changed while planning; kept the edit")
             return False
         archive = self.out_dir / f"compaction-{self.meta['turn']:04d}-{uuid.uuid4().hex[:8]}.json"
         write_json(archive, {"items": original})
@@ -1539,6 +1544,8 @@ class Agent:
         self.request_ends = []
         self.meta.pop("compaction_usage", None)
         self.context_est = _compaction.context_tokens(self)
+        if auto:
+            self._auto_compact_attempt = (*key, self.context_est) if self.context_est > limit else None
         self.edited_pending = True
         self.save_transcript()
         self.save_meta()

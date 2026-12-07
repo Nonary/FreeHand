@@ -291,9 +291,9 @@ A model may return nothing when no natural follow-up is implied; suggestions are
 
 ### Optional context compaction
 
-Context remains model-managed by default: Freehand does not summarize or remove history automatically.
-To opt into rolling automatic summaries, use **Settings → Context** in the browser or desktop app, or add this
-object to `~/.freehand/config.json` for new sessions:
+Context remains model-managed by default: Freehand does not trigger compaction automatically.
+To opt in, run `/autocompact 100000` in the terminal, use **Settings → Context** in the browser or desktop app,
+or add this object to `~/.freehand/config.json` for new sessions:
 
 ```json
 {
@@ -308,9 +308,9 @@ object to `~/.freehand/config.json` for new sessions:
 
 | Key inside `compaction` | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | opt into automatic summaries; `false` preserves model-managed context |
+| `enabled` | `false` | trigger model-directed pruning automatically; `false` leaves the trigger off |
 | `threshold_tokens` | `null` | fixed absolute token threshold; `null` uses the model window minus reserve |
-| `reserve_tokens` | `16384` | headroom below the model's context window, not the summary's output length |
+| `reserve_tokens` | `16384` | headroom below the model's context window, not the output length of the edit plan |
 | `keep_recent_tokens` | `20000` | recent tokens kept verbatim, rounded to safe message boundaries |
 | `model_overrides` | `{}` | token-budget overrides keyed by exact `provider/model` |
 
@@ -321,24 +321,22 @@ successful request's token usage plus estimates for subsequent messages is prefe
 switch, Freehand falls back to approximate character-based counting. This is not a precise tokenizer or a
 hard upper bound, especially for images and non-English text. Use enough headroom for your workload.
 
-The current model and provider generate a structured summary of older messages, updating any previous summary.
-Recent messages retain their native API representation, including reasoning signatures. Tool calls stay with
-their results. If a long task must be split, its early messages get a separate summary. The summarizer has no
-tools and cannot receive live steering; messages typed during it remain queued for the task. This works with
-Responses, Anthropic Messages and Chat Completions, including compatible gateways; it does not use a provider's
-native compact endpoint or automatically select a different model.
+Both automatic compaction and `/compact` ask the current model what to keep, shorten into a checkpoint, or
+remove. Unlike a rolling summary, this can leave useful older messages verbatim and remove obsolete sections
+elsewhere. The latest user request and recent messages are protected. Retained sections stay in their original
+order and native API format, and tool calls stay with their results. The planning request has no tools or live
+steering; messages typed during it remain queued for the task. It does not switch models or use a provider's
+native compact endpoint.
 
-Summaries are **lossy** and incur additional model usage, included in normal totals and marked as `compaction`
-in the model-call journal. Thinking blocks are excluded from summary input; each older tool result is limited
-to its first 2,000 characters. File paths and operations are retained through the summary, not inferred from
-arbitrary shell commands. Unsuccessful, refused, incomplete, non-shrinking or cancelled summaries do not replace
-the original context. With compaction enabled, a context-overflow error can trigger one compaction and retry;
-a sole oversized message or history with no safe removable prefix can still overflow.
+Compaction can **lose detail** and incurs additional model usage, included in normal totals and marked as
+`compaction` in the model-call journal. The model sees text previews instead of images or thinking blocks;
+large sections and tool results can be clipped. Invalid, refused, incomplete, non-shrinking or cancelled edits
+leave the original context untouched. With automatic compaction enabled, a context-overflow error can trigger
+one compaction and retry. History with no safely editable sections can still overflow.
 
 Before replacement, the entire original transcript is archived under
-`<session>/log/outputs/compaction-*.json`. Conversation history in the interface is retained. The model's active
-`transcript.json` becomes a summary user message followed by the recent native messages, and the model can still
-edit it. Setting `enabled` back to `false` stops future automatic summaries; it does not undo past ones.
+`<session>/log/outputs/compaction-*.json`. Conversation history in the interface is retained. The model can
+still edit the pruned `transcript.json` on its own. Turning off automatic compaction does not undo earlier edits.
 
 For different models, for example:
 

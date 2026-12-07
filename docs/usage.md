@@ -97,9 +97,9 @@ sharing.
 | `/resume` keys | Ctrl-A every folder's sessions, Ctrl-R rename, Ctrl-D delete (to `~/.freehand/trash`) |
 | `/init`, `/review` | ask the model to write an AGENTS.md for this repository, or to review the uncommitted changes |
 | `/context` | open the model's editable transcript in `$EDITOR` |
-| `/compact` | summarize older context now, even when automatic compaction is off |
+| `/compact` | ask the model to prune older context now, even when automatic compaction is off |
 | `/subagents` | show worker settings; `on` or `off` toggles workers, `limit N` sets the concurrent worker cap |
-| `/autocompact` | show or change automatic compaction settings |
+| `/autocompact` | show settings or use `/autocompact N` to enable compaction at a token threshold |
 | `/skills` | the skills this folder's sessions are told about |
 | `/diff` | what the files changed since your last message (`/diff all`: the whole session; `/diff PATH` for one) |
 | `/undo` | restore the files to before one of your messages, one turn at a time |
@@ -383,17 +383,17 @@ then goes with the command's output, as before. `"mid_turn_steering": false` in 
 
 ### Optional fixed-threshold context compaction
 
-In the terminal, `/compact` summarizes older context without sending a new chat message or changing whether
-future compaction is automatic. It keeps recent context, archives the original transcript, and can be stopped
-with Esc. `/autocompact` shows the effective settings for the current model. Use `/autocompact on` or
-`/autocompact off` to toggle it. Use `/autocompact threshold N` to set a token threshold (or `threshold auto`
-to use the model window minus the reserve), `/autocompact reserve N` for headroom, or `/autocompact keep N`
-for how many recent tokens to retain. Changes apply to this conversation and to new conversations by default;
-per-model overrides set in JSON still take precedence over these token budgets.
+In the terminal, `/compact` asks the current model which older context to keep verbatim, shorten, or drop.
+It does not send a new chat message or change whether compaction is automatic. It protects recent messages,
+archives the original transcript, and can be stopped with Esc.
 
-By default, the model decides what to keep by editing its own transcript. To enable automatic rolling summaries,
-open **Settings → Context** in the browser or desktop app: turn on **Summarize automatically**, set where it
-starts (a token threshold), and choose how much recent context to keep. Save for new conversations, or for the current conversation and
-new defaults. A running turn finishes before the setting changes. Turning it off restores model-managed behavior
-for future requests; existing summaries remain. See [configuration](config.md#optional-context-compaction) for
-JSON settings, per-model overrides, archives, token estimates and the information that summaries may lose.
+Use `/autocompact 100000` to enable the same pruning automatically when context exceeds 100,000 tokens.
+`/autocompact` shows the effective threshold. Use `/autocompact on` or `/autocompact off` to toggle it without
+changing that threshold. Use `/autocompact threshold N` to change the threshold without toggling it, or
+`/autocompact threshold auto` to use the model window minus the reserve. Use `/autocompact reserve N` for
+headroom and `/autocompact keep N` for how many recent tokens to retain. Changes apply to this conversation
+and to new conversations by default; per-model overrides set in JSON still take precedence.
+
+In the browser or desktop app, use **Settings → Context → Compact automatically**. A running turn finishes
+before its setting changes. Turning off automatic compaction leaves the model free to prune on its own and
+keeps any previous edits. See [configuration](config.md#optional-context-compaction) for details.

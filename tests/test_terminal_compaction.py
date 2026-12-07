@@ -36,7 +36,6 @@ def test_manual_compaction_with_auto_off(tmp_path, monkeypatch):
         app.worker.join(5)
         assert not app.busy
         assert len(srv.requests) == 2 and srv.requests[0]["tools"]
-        assert "The user requested /compact" in str(srv.requests[0]["input"])
         active = json.loads((app.dir / "transcript.json").read_text())["items"]
         assert active[:2] == [original[0], original[2]]
         archive, = app.agent.out_dir.glob("compaction-*.json")

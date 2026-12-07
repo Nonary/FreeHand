@@ -59,8 +59,7 @@ def test_auto_requests_native_transcript_edit_then_continues_task(tmp_path):
         a.observer = lambda kind, data: events.append((kind, data))
         assert a.run_turn(interactive=True) == ("replied", "finished")
         assert len(srv.requests) == 2
-        assert "Auto-compaction triggered" in str(srv.requests[0]["input"])
-        assert "continue the active task" in str(srv.requests[0]["input"])
+        assert "continue any active task" in str(srv.requests[0]["input"])
         assert "obsolete detail" not in str(srv.requests[1]["input"])
         assert a.items[:2] == [original[0], original[2]]
         assert a.meta["model_calls"] == 2 and a.meta["transcript_edits"] == 1
@@ -73,6 +72,26 @@ def test_auto_requests_native_transcript_edit_then_continues_task(tmp_path):
         assert "tokens (-" in export.export_html(a.h)
     finally:
         srv.close()
+
+
+def test_manual_and_threshold_send_identical_first_request(tmp_path):
+    server = FakeResponses([[say("Nothing to prune")], [say("Nothing to prune")]])
+    try:
+        a, mod = agent(tmp_path, server.url, subagents=True)
+        a.save_meta()
+        assert a.run_turn(interactive=True)[0] == "replied"
+        auto_body = server.requests[0]
+
+        # Recreate exactly the same starting transcript and session, then force the trigger.
+        a.items = history()
+        a.save_transcript()
+        resumed = mod.Agent(a.h)
+        resumed.credentials = a.credentials
+        assert resumed.start()
+        assert resumed.compact_now()[0] == "replied"
+        assert server.requests[1] == auto_body
+    finally:
+        server.close()
 
 
 @pytest.mark.parametrize("options", [{"enabled": False}, {"threshold_tokens": 100_000}])
@@ -95,7 +114,7 @@ def test_reminder_is_not_repeated_when_the_model_skips_it(tmp_path):
         assert a.run_turn(interactive=True) == ("replied", "done")
         assert a.run_turn(interactive=True) == ("replied", "still done")
         for request in server.requests:
-            assert str(request["input"]).count("Auto-compaction triggered") == 1
+            assert str(request["input"]).count("Use bash now to edit your own") == 1
         records = [json.loads(line) for line in (a.log_dir / "journal.jsonl").read_text().splitlines()]
         assert len([e for e in records if e["kind"] == "compaction_prompt"]) == 1
         assert not list(a.out_dir.glob("compaction-*.json"))

@@ -1452,45 +1452,40 @@ class Agent:
             self.load_transcript_if_edited(when="between turns")
             if not self.items:
                 return "no_context", "There is no context to compact yet."
-            self.flush_notes()
-            self.request_compaction("manual", _compaction.context_tokens(self), _compaction.settings(self.cfg))
-            return self.run_interactive(manual_compact=True)
+            return self.run_interactive(force_compaction=True)
 
-    def request_compaction(self, reason: str, before: int, opts: dict[str, Any], limit: int | None = None) -> None:
-        intro = "The user requested /compact." if reason == "manual" else "Auto-compaction triggered."
-        request = (f"[harness] {intro} Use bash now to edit your own {self.h / 'transcript.json'} "
+    def maybe_request_compaction(self, *, force: bool = False) -> bool:
+        opts = _compaction.settings(self.cfg)
+        limit = _compaction.threshold(self.cfg, opts)
+        if not force and (not opts["enabled"] or limit is None):
+            self._auto_compact_attempt = None
+            return False
+        before = _compaction.context_tokens(self)
+        if not force:
+            if before <= limit:
+                self._auto_compact_attempt = None
+                return False
+            key = (self.provider.name, self.cfg.get("model"), limit, opts["keep_recent_tokens"])
+            last = self._auto_compact_attempt
+            if last and last[:-1] == key and before < last[-1] + min(8192, max(1024, limit // 10)):
+                return False
+            self._auto_compact_attempt = (*key, before)
+
+        request = (f"[harness] Use bash now to edit your own {self.h / 'transcript.json'} "
                    "the same way you normally save context. Remove or shorten material that is no longer useful; "
                    "keep active requests, instructions, and important details. Keep tool calls and their results "
                    "together. Aim to preserve roughly the latest "
                    f"{opts['keep_recent_tokens']:,} tokens verbatim where practical. ")
-        if limit is not None:
+        if limit is not None and before > limit:
             request += (f"The context is about {before:,} tokens; aim below {limit:,} "
                         "if you can without losing key facts. ")
-        request += ("Only edit the transcript for this request, then briefly report what you did or why you skipped it."
-                    if reason == "manual" else "After the edit, continue the active task as normal.")
-        request += " This is a one-time request, not an instruction for later turns."
-        self._compaction_request = reason
+        request += ("Then continue any active task as normal. If there is no active task, briefly report what you did "
+                    "or why you skipped the edit. This is a one-time request, not an instruction for later turns.")
+        reason = self._compaction_request = "manual" if force else "threshold"
         self.append_note(request)
         # The model edits the same version it sees, including any new user messages already delivered for this call.
         self.save_transcript()
         self.journal("compaction_prompt", reason=reason, tokens_before=before, threshold=limit)
-
-    def maybe_request_compaction(self) -> bool:
-        opts = _compaction.settings(self.cfg)
-        limit = _compaction.threshold(self.cfg, opts)
-        if not opts["enabled"] or limit is None:
-            self._auto_compact_attempt = None
-            return False
-        before = _compaction.context_tokens(self)
-        if before <= limit:
-            self._auto_compact_attempt = None
-            return False
-        key = (self.provider.name, self.cfg.get("model"), limit, opts["keep_recent_tokens"])
-        last = self._auto_compact_attempt
-        if last and last[:-1] == key and before < last[-1] + min(8192, max(1024, limit // 10)):
-            return False
-        self._auto_compact_attempt = (*key, before)
-        self.request_compaction("threshold", before, opts, limit)
         return True
 
     # ---- tools ------------------------------------------------------------------------------------------------------ #
@@ -1696,9 +1691,9 @@ class Agent:
             self.save_transcript()
             return self.run_interactive()
 
-    def run_interactive(self, *, manual_compact: bool = False) -> tuple[str, str]:
+    def run_interactive(self, *, force_compaction: bool = False) -> tuple[str, str]:
         self.meta["status"] = "running"
-        status, summary = self.run_turn(interactive=True, manual_compact=manual_compact)
+        status, summary = self.run_turn(interactive=True, force_compaction=force_compaction)
         self.meta["status"] = "idle" if status in ("replied", "done") else status
         self.meta["finish_summary"] = None if status in ("replied", "done") else summary
         if status == "error":
@@ -1717,21 +1712,19 @@ class Agent:
         self.save_transcript()
         self.save_meta()
 
-    def run_turn(self, interactive: bool = False, *, manual_compact: bool = False) -> tuple[str, str]:
+    def run_turn(self, interactive: bool = False, *, force_compaction: bool = False) -> tuple[str, str]:
         """Call the model and run its tools until the turn ends; returns (status, summary). A turn ends when the model
         replies without a tool call (summary = the reply; status "done" headless, "replied" interactive) or a stop
         condition is reached."""
-        if not manual_compact:
-            self._compaction_request = None
         if self._worker_id is not None or self.cfg.get("subagents") is not True:
             try:
-                return self._run_turn(interactive, manual_compact=manual_compact)
+                return self._run_turn(interactive, force_compaction=force_compaction)
             finally:
                 self._compaction_request = None
         pool = self._workers = _subagents.Workers(self.cfg["max_subagent_threads"], self._new_worker,
                                                  self._check_cancel, Cancelled, self._user_pending, self._prior_cost)
         try:
-            return self._run_turn(interactive, manual_compact=manual_compact)
+            return self._run_turn(interactive, force_compaction=force_compaction)
         finally:
             try:
                 pool.close()
@@ -1776,12 +1769,12 @@ class Agent:
         total = self._workers.total_cost() if self._workers is not None else self._prior_cost()
         return total >= float(limit)
 
-    def _run_turn(self, interactive: bool, *, manual_compact: bool = False) -> tuple[str, str]:
+    def _run_turn(self, interactive: bool, *, force_compaction: bool = False) -> tuple[str, str]:
         # Keep session-wide turn numbers while giving each run its own loop budget.
         start_turn = self.meta["turn"]
         empty_replies = 0
         progress = _progress.Reminder() if self.cfg.get("progress_updates") is True else None
-        prompted = manual_compact
+        prompted = False
         while True:
             m = self.meta
             if m["turn"] - start_turn >= int(self.cfg.get("max_turns") or 10**9):
@@ -1803,7 +1796,7 @@ class Agent:
                     self.journal("subagent_mail", updates=updates)
             m["turn"] += 1
             if not prompted:
-                prompted = self.maybe_request_compaction()
+                prompted = self.maybe_request_compaction(force=force_compaction)
             if progress is not None:
                 note = progress.note()
                 if note:

@@ -754,7 +754,6 @@ class Agent:
         self.trace = _trace.Trace(trace_dir or _trace.trace_dir(root))
         self._req: int | None = None                    # the request being sent in this attempt (trace number)
         self._summary = ""                              # the reasoning summary part being streamed
-        self._compaction_request: str | None = None
         self._auto_compact_attempt: tuple[Any, ...] | None = None
         self._summary_request: Any = None
         self.request_ends: list[int] = []               # message counts of the last requests (Claude cache points)
@@ -1064,13 +1063,6 @@ class Agent:
             return
         before = self.saved_len
         old = self.items[:before]
-        archive = {}
-        if (when == "mid-turn" and self._compaction_request
-                and _compaction.estimate(items) < _compaction.estimate(old)):
-            path = self.out_dir / f"compaction-{self.meta['turn']:04d}-{uuid.uuid4().hex[:8]}.json"
-            write_json(path, {"items": old})
-            archive = {"archive": str(path), "reason": self._compaction_request}
-            self._compaction_request = None
         self.trace.edit(self.meta["turn"], when, old, items)
         self.items = items + tail
         self.transcript_sha = sha(raw)
@@ -1087,7 +1079,7 @@ class Agent:
         viewed = viewed_images(old, items) if when != "between turns" else None
         self.journal("transcript_edit", when=when, items_before=before, items_after=len(items), tail=len(tail),
                      bytes_before=self.saved_bytes, bytes_after=len(raw), tokens_before=t0 or None, tokens_after_est=t1,
-                     images_before=i0, images_after=i1, viewed=viewed, **archive)
+                     images_before=i0, images_after=i1, viewed=viewed)
         self.observe("transcript_edit", when=when, before=before, after=len(items), bytes_before=self.saved_bytes,
                      bytes_after=len(raw), tokens_before=t0 or None, tokens_after_est=t1, images_before=i0,
                      images_after=i1, viewed=viewed)
@@ -1465,27 +1457,17 @@ class Agent:
             if before <= limit:
                 self._auto_compact_attempt = None
                 return False
-            key = (self.provider.name, self.cfg.get("model"), limit, opts["keep_recent_tokens"])
+            key = (self.provider.name, self.cfg.get("model"), limit)
             last = self._auto_compact_attempt
             if last and last[:-1] == key and before < last[-1] + min(8192, max(1024, limit // 10)):
                 return False
             self._auto_compact_attempt = (*key, before)
 
-        request = (f"[harness] Use bash now to edit your own {self.h / 'transcript.json'} "
-                   "the same way you normally save context. Remove or shorten material that is no longer useful; "
-                   "keep active requests, instructions, and important details. Keep tool calls and their results "
-                   "together. Aim to preserve roughly the latest "
-                   f"{opts['keep_recent_tokens']:,} tokens verbatim where practical. ")
-        if limit is not None and before > limit:
-            request += (f"The context is about {before:,} tokens; aim below {limit:,} "
-                        "if you can without losing key facts. ")
-        request += ("Then continue any active task as normal. If there is no active task, briefly report what you did "
-                    "or why you skipped the edit. This is a one-time request, not an instruction for later turns.")
-        reason = self._compaction_request = "manual" if force else "threshold"
-        self.append_note(request)
-        # The model edits the same version it sees, including any new user messages already delivered for this call.
+        self.append_note(f"[harness] Please compact your context now using the edit mechanism described in your "
+                         f"instructions ({self.h / 'transcript.json'}).")
         self.save_transcript()
-        self.journal("compaction_prompt", reason=reason, tokens_before=before, threshold=limit)
+        self.journal("compaction_prompt", reason="manual" if force else "threshold", tokens_before=before,
+                     threshold=limit)
         return True
 
     # ---- tools ------------------------------------------------------------------------------------------------------ #
@@ -1717,10 +1699,7 @@ class Agent:
         replies without a tool call (summary = the reply; status "done" headless, "replied" interactive) or a stop
         condition is reached."""
         if self._worker_id is not None or self.cfg.get("subagents") is not True:
-            try:
-                return self._run_turn(interactive, force_compaction=force_compaction)
-            finally:
-                self._compaction_request = None
+            return self._run_turn(interactive, force_compaction=force_compaction)
         pool = self._workers = _subagents.Workers(self.cfg["max_subagent_threads"], self._new_worker,
                                                  self._check_cancel, Cancelled, self._user_pending, self._prior_cost)
         try:
@@ -1739,7 +1718,6 @@ class Agent:
                     }
                     self.meta["subagent_cost_usd"] = round(self.meta.get("subagent_cost_usd", 0) + usage["cost_usd"], 6)
                     self._workers = None
-                    self._compaction_request = None
 
     def session_usage(self) -> dict[str, Any]:
         """Usage from the parent and its workers, without changing either agent's local accounting."""

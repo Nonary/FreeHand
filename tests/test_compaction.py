@@ -21,7 +21,7 @@ def history():
 
 def prune(body):
     assert any(tool["name"] == "bash" for tool in body["tools"])
-    assert "Use bash now to edit your own" in str(body["input"])
+    assert "Please compact your context now" in str(body["input"])
     assert "obsolete detail" in str(body["input"])
     return [call("bash", 1, command='''python3 - <<'PYEDIT'
 import json, os
@@ -59,14 +59,11 @@ def test_auto_requests_native_transcript_edit_then_continues_task(tmp_path):
         a.observer = lambda kind, data: events.append((kind, data))
         assert a.run_turn(interactive=True) == ("replied", "finished")
         assert len(srv.requests) == 2
-        assert "continue any active task" in str(srv.requests[0]["input"])
         assert "obsolete detail" not in str(srv.requests[1]["input"])
         assert a.items[:2] == [original[0], original[2]]
         assert a.meta["model_calls"] == 2 and a.meta["transcript_edits"] == 1
         edit, = [data for kind, data in events if kind == "transcript_edit"]
         assert edit["when"] == "mid-turn" and edit["tokens_after_est"] < edit["tokens_before"]
-        archive, = a.out_dir.glob("compaction-*.json")
-        assert json.loads(archive.read_text())["items"][:len(original)] == original
         displayed, = [event for event in control.history(a.h) if event.get("type") == "context_edit"]
         assert not displayed["you"] and "tokens (-" in displayed["note"]
         assert "tokens (-" in export.export_html(a.h)
@@ -111,13 +108,15 @@ def test_reminder_is_not_repeated_when_the_model_skips_it(tmp_path):
     server = FakeResponses([[call("bash", 1, command="true")], [say("done")], [say("still done")]])
     try:
         a, _ = agent(tmp_path, server.url)
+        events = []
+        a.observer = lambda kind, data: events.append(kind)
         assert a.run_turn(interactive=True) == ("replied", "done")
         assert a.run_turn(interactive=True) == ("replied", "still done")
         for request in server.requests:
-            assert str(request["input"]).count("Use bash now to edit your own") == 1
+            assert str(request["input"]).count("Please compact your context now") == 1
         records = [json.loads(line) for line in (a.log_dir / "journal.jsonl").read_text().splitlines()]
         assert len([e for e in records if e["kind"] == "compaction_prompt"]) == 1
-        assert not list(a.out_dir.glob("compaction-*.json"))
+        assert "transcript_edit" not in events
     finally:
         server.close()
 
@@ -145,7 +144,6 @@ def test_defaults_and_thresholds():
     assert c.threshold(cfg, c.settings(cfg)) == 100000
     cfg.update(provider="anthropic", model="my-model")
     assert c.threshold(cfg, c.settings(cfg)) == 80000
-    assert c.settings(cfg)["keep_recent_tokens"] == 12000
     assert c.threshold({}, c.settings({})) is None
     assert c.threshold({}, c.settings({"compaction": {"threshold_tokens": 1000}})) == 1000
 

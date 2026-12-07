@@ -38,8 +38,6 @@ def test_manual_compaction_with_auto_off(tmp_path, monkeypatch):
         assert len(srv.requests) == 2 and srv.requests[0]["tools"]
         active = json.loads((app.dir / "transcript.json").read_text())["items"]
         assert active[:2] == [original[0], original[2]]
-        archive, = app.agent.out_dir.glob("compaction-*.json")
-        assert json.loads(archive.read_text())["items"][:len(original)] == original
         assert not session.read_settings()["compaction"]["enabled"]
         assert not app.agent.cfg["compaction"]["enabled"]
         assert "The model edited its own context" in output.getvalue()
@@ -98,10 +96,10 @@ def test_autocompact_reports_effective_values_and_saves(tmp_path):
     app, output = terminal(tmp_path, context_window=100_000, compaction={"model_overrides": overrides})
     app.handle("/autocompact")
     assert "Auto-compaction: off" in output.getvalue()
-    for arg in ("on", "threshold 75000", "reserve 30000", "keep 1000"):
+    for arg in ("on", "threshold 75000", "reserve 30000"):
         app.handle(f"/autocompact {arg}")
     expected = {"enabled": True, "threshold_tokens": 75_000, "reserve_tokens": 30_000,
-                "keep_recent_tokens": 1000, "model_overrides": overrides}
+                "model_overrides": overrides}
     assert "effective threshold: 70,000 tokens" in output.getvalue()
     for arg in ("threshold 0", "keep -1", "reserve NaN", "toggle"):
         app.handle(f"/autocompact {arg}")

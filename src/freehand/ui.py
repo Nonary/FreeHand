@@ -2110,7 +2110,7 @@ class Interactive:
             if arg.isdecimal():
                 setting, value = "threshold", arg
                 opts["enabled"] = True
-            budgets = {"threshold": "threshold_tokens", "reserve": "reserve_tokens", "keep": "keep_recent_tokens"}
+            budgets = {"threshold": "threshold_tokens", "reserve": "reserve_tokens"}
             if arg in ("on", "off"):
                 opts["enabled"] = arg == "on"
             elif setting in budgets and value.strip():
@@ -2119,10 +2119,10 @@ class Interactive:
                     compaction.validate(opts)
                 except ValueError:
                     self.say("Use a positive token count for threshold (or auto), and a non-negative count "
-                             "for reserve or keep.", "err")
+                             "for reserve.", "err")
                     return
             else:
-                self.say("Usage: /autocompact [N|on|off|threshold N|threshold auto|reserve N|keep N]", "err")
+                self.say("Usage: /autocompact [N|on|off|threshold N|threshold auto|reserve N]", "err")
                 return
             session.save_setting("compaction", opts)
             self.set_session_config("compaction", opts)
@@ -2130,10 +2130,9 @@ class Interactive:
         limit = compaction.threshold(cfg, opts)
         threshold = f"{limit:,} tokens" if limit is not None else "unset (no known model window)"
         state = "on" if opts["enabled"] else "off"
-        self.say(f"Auto-compaction: {state} · effective threshold: {threshold} · reserve: {opts['reserve_tokens']:,} "
-                 f"· keep-recent target: {opts['keep_recent_tokens']:,} tokens")
+        self.say(f"Auto-compaction: {state} · effective threshold: {threshold} · reserve: {opts['reserve_tokens']:,} tokens")
         if not arg:
-            self.say("/autocompact N (set threshold and enable) · on|off · threshold N|auto · reserve N · keep N",
+            self.say("/autocompact N (set threshold and enable) · on|off · threshold N|auto · reserve N",
                      "dim")
 
     def set_session_config(self, key: str, value: Any) -> None:

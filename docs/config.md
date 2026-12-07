@@ -300,8 +300,7 @@ or add this object to `~/.freehand/config.json` for new sessions:
   "compaction": {
     "enabled": true,
     "threshold_tokens": 100000,
-    "reserve_tokens": 16384,
-    "keep_recent_tokens": 20000
+    "reserve_tokens": 16384
   }
 }
 ```
@@ -311,7 +310,6 @@ or add this object to `~/.freehand/config.json` for new sessions:
 | `enabled` | `false` | trigger model-directed pruning automatically; `false` leaves the trigger off |
 | `threshold_tokens` | `null` | fixed absolute token threshold; `null` uses the model window minus reserve |
 | `reserve_tokens` | `16384` | headroom below the model's context window, not a budget for the edit itself |
-| `keep_recent_tokens` | `20000` | approximate number of recent tokens the model is asked to keep verbatim |
 | `model_overrides` | `{}` | token-budget overrides keyed by exact `provider/model` |
 
 When a context window is known, the effective threshold is the smaller of `threshold_tokens` and
@@ -323,12 +321,11 @@ hard upper bound, especially for images and non-English text. Use enough headroo
 
 Both automatic compaction and `/compact` ask the current model to edit its own `transcript.json` through
 its normal tools, just as it would if it chose to prune context on its own. The model decides what to keep,
-shorten, or drop; the keep-recent budget is guidance, not a hard retention boundary. Freehand loads the edit
-through the usual transcript-edit path and displays the estimated before and after token counts and percentage
-change. A shrinking edit made in response to a compaction request is archived under
-`<session>/log/outputs/compaction-*.json`. Conversation history in the interface is retained.
+shorten, or drop using its existing instructions. Freehand loads the edit through the usual transcript-edit path
+and displays the estimated before and after token counts and percentage change. Conversation history in the
+interface is retained. Legacy `keep_recent_tokens` settings are accepted but no longer used.
 
-Automatic compaction adds a request to a normal model turn, then asks the model to continue the active task.
+Automatic compaction adds a brief request to a normal model turn.
 `/compact` starts a turn just for the edit. Neither runs a separate summarization request or switches models.
 If the context is already too large to send, use `/context` to edit it yourself, switch to a model with a larger
 window, or start a new session. Turning off the automatic trigger does not undo earlier edits.
@@ -342,8 +339,7 @@ For different models, for example:
     "threshold_tokens": 100000,
     "model_overrides": {
       "anthropic/claude-opus-5-5": {
-        "threshold_tokens": 150000,
-        "keep_recent_tokens": 30000
+        "threshold_tokens": 150000
       }
     }
   }

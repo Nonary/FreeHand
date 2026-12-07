@@ -384,14 +384,14 @@ then goes with the command's output, as before. `"mid_turn_steering": false` in 
 ### Optional fixed-threshold context compaction
 
 In the terminal, `/compact` starts a turn asking the current model to edit its own transcript, the same way
-it prunes context on its own. It does not add a new user message or change the automatic setting. A shrinking
-edit is archived and gets the usual context-edit display with estimated token savings. Press Esc to stop the turn.
+it prunes context on its own. It does not add a new user message or change the automatic setting. An edit
+gets the usual context-edit display with estimated token savings. Press Esc to stop the turn.
 
 Use `/autocompact 100000` to enable the same pruning automatically when context exceeds 100,000 tokens.
 `/autocompact` shows the effective threshold. Use `/autocompact on` or `/autocompact off` to toggle it without
 changing that threshold. Use `/autocompact threshold N` to change the threshold without toggling it, or
 `/autocompact threshold auto` to use the model window minus the reserve. Use `/autocompact reserve N` for
-headroom and `/autocompact keep N` for how many recent tokens to retain. Changes apply to this conversation
+headroom. Changes apply to this conversation
 and to new conversations by default; per-model overrides set in JSON still take precedence.
 
 In the browser or desktop app, use **Settings → Context → Compact automatically**. A running turn finishes

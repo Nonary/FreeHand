@@ -1224,12 +1224,10 @@
         let enabled = Boolean(saved.enabled);
         const threshold = textBox(saved.threshold_tokens ?? "", "number", tr("Auto", "自动"));
         const reserve = textBox(saved.reserve_tokens ?? 16384, "number");
-        const recent = textBox(saved.keep_recent_tokens ?? 20000, "number");
         threshold.min = "1";
-        reserve.min = recent.min = "0";
+        reserve.min = "0";
         threshold.setAttribute("aria-label", tr("Start at (tokens)", "触发阈值（tokens）"));
         reserve.setAttribute("aria-label", tr("Headroom (tokens)", "预留空间（tokens）"));
-        recent.setAttribute("aria-label", tr("Keep recent (tokens)", "保留最近（tokens）"));
         const overrides = field(tr("Per-model overrides (JSON)", "按模型覆盖（JSON）"),
           saved.model_overrides ? JSON.stringify(saved.model_overrides, null, 2) : "", "textarea");
         overrides.input.placeholder = '{ "model-name": { "threshold_tokens": 150000 } }';
@@ -1239,9 +1237,6 @@
             "上下文中的 tokens。留空：窗口减去预留空间"), unit(threshold, "tokens")),
           card(tr("Headroom", "预留空间"), tr("Kept free for the model's reply", "为模型回复预留"),
             unit(reserve, "tokens")),
-          card(tr("Keep recent", "保留最近"),
-            tr("How much recent context the model should keep verbatim", "建议模型原样保留的最近上下文量"),
-            unit(recent, "tokens")),
           disclosure(tr("Per-model overrides", "按模型覆盖"), overrides.wrap));
         tuning.hidden = !enabled;
         const target = select([["defaults", tr("New conversations", "新会话")],
@@ -1250,7 +1245,7 @@
         target.setAttribute("aria-label", tr("Apply to", "应用于"));
         const save = button(tr("Save", "保存"), async () => {
           const next = { enabled, threshold_tokens: threshold.value.trim() ? Number(threshold.value) : null,
-            reserve_tokens: Number(reserve.value), keep_recent_tokens: Number(recent.value) };
+            reserve_tokens: Number(reserve.value) };
           if (overrides.input.value.trim()) next.model_overrides = JSON.parse(overrides.input.value);
           if (current) {
             const result = await api(`/api/sessions/${sid}/config`, { key: "compaction", value: next });
@@ -1264,9 +1259,8 @@
           }
         }, "ink");
         body.replaceChildren(
-          card(tr("Compact automatically", "自动压缩"), tr("Off: no automatic trigger. On: the model prunes older "
-            + "context once it exceeds the threshold, and the original is archived.", "关闭：不自动触发。开启：超过阈值时，"
-            + "模型会精简较早的上下文，并归档原文。"), toggle(enabled, (on) => {
+          card(tr("Compact automatically", "自动压缩"), tr("Off: no automatic trigger. On: ask the model to edit "
+            + "its context once it exceeds the threshold.", "关闭：不自动触发。开启：超过阈值时，请模型编辑自己的上下文。"), toggle(enabled, (on) => {
             enabled = on; tuning.hidden = !on;
           }, tr("Compact automatically", "自动压缩"))),
           ...(sid ? [card(tr("Apply to", "应用于"), "", target)] : []),

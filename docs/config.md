@@ -243,6 +243,11 @@ With subagents enabled, the system prompt tells the main agent to spawn workers 
 authorizes delegation. At Ultra reasoning effort, the main agent may also delegate when it would help,
 unless the user says not to. Ultra does not enable subagents by itself.
 
+When delegation is appropriate, Freehand tells the main agent to use the smallest useful team, typically one
+to three workers for a turn. It encourages keeping tightly coupled or immediately blocking work local, delegating
+independent work, and reusing workers for related follow-ups. This is guidance, not an additional cap on the number
+of workers or follow-ups in a turn.
+
 Freehand uses Codex v2-style named tasks: `spawn_agent`, `send_message`, `followup_task`, `list_agents`,
 `wait_agent`, and `interrupt_agent`. Messages don't start a turn; a follow-up can. Workers can message the parent
 and one another. Messages and results arrive in the receiving agent's next model request. The parent can wait for

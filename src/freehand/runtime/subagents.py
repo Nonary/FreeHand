@@ -28,8 +28,14 @@ _TARGET = {"type": "string", "description": "Task name or agent ID (workers can 
 _MESSAGE = {"type": "string", "maxLength": MAX_TEXT}
 _QUEUE = {"type": "boolean", "description": "Keep this task queued if all slots are reserved. Default false."}
 _SPECS = (
-    _tool("spawn_agent", "Delegate a self-contained task in the shared workspace. "
-          "Wait if full; queue only if the task will still be useful later. Agents stop when your turn ends.",
+    _tool("spawn_agent", "Delegate a bounded, self-contained task in the shared workspace. "
+          "Use the smallest useful team; one to three distinct workers usually suffice for the whole turn. "
+          "Normally keep the next blocking step and tightly coupled work local. "
+          "Use followup_task for related work when an existing worker already has the context. "
+          "Spawn another worker only for distinct work that can run independently and materially help. "
+          "Do not duplicate work or spawn just because slots are free. "
+          "If full, do useful work locally and queue only if the task will still be useful later. "
+          "Agents stop when your turn ends.",
           ["task_name", "message"],
           task_name={"type": "string", "description": "Unique lowercase name with digits or underscores."},
           message=_MESSAGE, queue=_QUEUE),
@@ -38,7 +44,8 @@ _SPECS = (
     _tool("followup_task", "Give a worker more work; schedules it if idle.", ["target", "message"],
           target=_TARGET, message=_MESSAGE, queue=_QUEUE),
     _tool("list_agents", "List agent statuses and worker slots.", [], path_prefix={"type": "string"}),
-    _tool("wait_agent", "Wait for any incoming message, worker result or user input.", [],
+    _tool("wait_agent", "Wait for any incoming message, worker result or user input. "
+          "Keep doing non-overlapping work while agents run; wait when you need a result to proceed.", [],
           timeout_ms={"type": "integer", "minimum": 1, "maximum": MAX_WAIT_MS}),
     _tool("interrupt_agent", "Stop queued or running work without deleting the agent.", ["target"], target=_TARGET),
 )
@@ -98,7 +105,8 @@ class Workers:
         specs = _specs(worker)
         if not worker:
             spawn = specs[0]
-            specs[0] = {**spawn, "description": f"Worker limit: {self._max_threads} at once. {spawn['description']}"}
+            specs[0] = {**spawn, "description": f"{spawn['description']} "
+                        f"Concurrent worker limit: {self._max_threads}; this is a ceiling, not a target."}
         return specs
 
     def _capacity(self) -> dict[str, int]:

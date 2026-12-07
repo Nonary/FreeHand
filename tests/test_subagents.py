@@ -65,7 +65,8 @@ def test_delegation_prompt_tracks_effort_and_only_reaches_the_parent(tmp_path):
 
     srv = FakeResponses([respond] * 5)
     try:
-        root = make_session(tmp_path, srv.url, subagents=True, reasoning_effort="high", service_tier="ultrafast")
+        root = make_session(tmp_path, srv.url, subagents=True, max_subagent_threads=24,
+                            reasoning_effort="xhigh", service_tier="ultrafast")
         agent = load_runtime(root).Agent(root)
         agent.start()
         base = agent.prompt
@@ -76,10 +77,20 @@ def test_delegation_prompt_tracks_effort_and_only_reaches_the_parent(tmp_path):
         assert agent.submit("One more task") == ("replied", "done")
     finally:
         srv.close()
-    high, ultra, child, after_worker, disabled = srv.requests
-    assert high["instructions"] == (
+    xhigh, ultra, child, after_worker, disabled = srv.requests
+    assert xhigh["instructions"] == (
         base + "\n\nDo not spawn subagents unless the user asks for or authorizes delegation.")
-    assert high["service_tier"] == "ultrafast" and "spawn_agent" in tools(high)
+    assert xhigh["service_tier"] == "ultrafast" and xhigh["reasoning"]["effort"] == "xhigh"
+    for req in (xhigh, ultra, after_worker):
+        descriptions = {spec["name"]: spec["description"] for spec in req["tools"]}
+        spawn = descriptions["spawn_agent"]
+        assert "one to three distinct workers usually suffice for the whole turn" in spawn
+        assert "keep the next blocking step and tightly coupled work local" in spawn
+        assert "Use followup_task for related work when an existing worker already has the context" in spawn
+        assert "distinct work that can run independently and materially help" in spawn
+        assert "Do not duplicate work or spawn just because slots are free" in spawn
+        assert "Concurrent worker limit: 24; this is a ceiling, not a target" in spawn
+        assert "Keep doing non-overlapping work while agents run" in descriptions["wait_agent"]
     assert ultra["instructions"] == after_worker["instructions"]
     assert ultra["instructions"].startswith(base + "\n\nYou may spawn subagents when delegation would help.")
     assert "Respect the user's instructions about delegation." in ultra["instructions"]
@@ -402,7 +413,7 @@ def test_model_sees_limit_and_full_pool_does_not_keep_rejected_work(tmp_path):
         srv.close()
     assert meta(root)["finish_summary"] == "done"
     first_spawn = next(t for t in parent_calls[0]["tools"] if t["name"] == "spawn_agent")
-    assert "Worker limit: 1 at once" in first_spawn["description"]
+    assert "Concurrent worker limit: 1; this is a ceiling, not a target" in first_spawn["description"]
     refused = json.loads(result(parent_calls[1], "spawn_agent", 2))
     assert not refused["accepted"] and refused["reason"] == "no_slot" and refused["available"] == 0
     assert worker_names == ["a", "revised b"]

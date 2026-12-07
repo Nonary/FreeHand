@@ -49,6 +49,23 @@ def test_manual_compaction_with_auto_off(tmp_path, monkeypatch):
         srv.close()
 
 
+def test_manual_compact_keeps_normal_prompt_and_tool_list(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    srv = FakeResponses([[say("Ordinary reply")], [say("No edit needed")]])
+    try:
+        app, _ = terminal(tmp_path, api_base=srv.url, subagents=True)
+        assert app.agent.submit("Test existing context", []) == ("replied", "Ordinary reply")
+        app.handle("/compact")
+        app.worker.join(5)
+        assert len(srv.requests) == 2
+        normal, compact = srv.requests
+        assert any(tool["name"] == "spawn_agent" for tool in normal["tools"])
+        for key in ("instructions", "tools", "prompt_cache_key"):
+            assert normal.get(key) == compact.get(key)
+    finally:
+        srv.close()
+
+
 def test_compact_empty_session_then_cancel_busy_compaction(tmp_path, monkeypatch):
     app, output = terminal(tmp_path)
     app.handle("/compact")

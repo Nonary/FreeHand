@@ -1723,7 +1723,7 @@ class Agent:
         condition is reached."""
         if not manual_compact:
             self._compaction_request = None
-        if manual_compact or self._worker_id is not None or self.cfg.get("subagents") is not True:
+        if self._worker_id is not None or self.cfg.get("subagents") is not True:
             try:
                 return self._run_turn(interactive, manual_compact=manual_compact)
             finally:
@@ -1731,7 +1731,7 @@ class Agent:
         pool = self._workers = _subagents.Workers(self.cfg["max_subagent_threads"], self._new_worker,
                                                  self._check_cancel, Cancelled, self._user_pending, self._prior_cost)
         try:
-            return self._run_turn(interactive)
+            return self._run_turn(interactive, manual_compact=manual_compact)
         finally:
             try:
                 pool.close()

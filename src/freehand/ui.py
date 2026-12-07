@@ -84,6 +84,7 @@ COMMAND_GROUPS = [
         "/subagents": "show or change worker settings (/subagents on|off or /subagents limit N)",
         "/skills": "the skills a new session here is told about",
         "/theme": "dark or light colours, or auto (the terminal's)",
+        "/statusbar": "choose what appears below the input",
         "/vim": "vim keys in the input, or back to the usual ones",
         "/mouse": "turn mouse capture off (the terminal selects) or back on (wheel scrolls, drag copies)",
         "/help": "commands and keys",
@@ -230,21 +231,39 @@ def context_share(agent: Agent) -> float | None:
     return min(1.0, used / window) if window and used else None
 
 
-def footer_parts(agent: Agent) -> tuple[str, str]:
+STATUS_FIELDS = {
+    "model": ("Model & effort", "model, reasoning effort and processing tier"),
+    "context": ("Context used", "percentage of the context window in use"),
+    "directory": ("Working directory", "folder this session is running in"),
+    "branch": ("Git branch", "current branch, when on one"),
+    "usage": ("Session token totals", "input and output across the session"),
+    "request": ("Last request tokens", "input, output and context window"),
+    "cache": ("Cache hit rate", "share of the last request served from cache"),
+    "speed": ("Output speed", "model output tokens per second"),
+    "cost": ("Session cost", "total cost or an estimate at API prices"),
+}
+DEFAULT_STATUS_FIELDS = frozenset(STATUS_FIELDS) - {"directory", "branch"}
+
+
+def footer_parts(agent: Agent, fields: frozenset[str] = DEFAULT_STATUS_FIELDS) -> tuple[str, str]:
     """Show parent performance alongside the combined usage totals."""
     m, cfg = agent.meta, agent.cfg
-    totals = agent.session_usage()
-    after = [token_totals(totals)]
+    totals = agent.session_usage() if fields & {"usage", "cost"} else None
+    after = [token_totals(totals)] if totals is not None and "usage" in fields else []
     if usage := m.get("last_usage"):
         inp, out = usage["input"], usage["output"]
-        cache = f"{usage['cached'] / inp:.0%}" if inp else "—"
-        window = kfmt(cfg["context_window"]) if cfg.get("context_window") else "—"
-        after.extend((f"in {kfmt(inp)}  out {kfmt(out)}  window {window}", f"cache {cache}"))
+        if "request" in fields:
+            window = kfmt(cfg["context_window"]) if cfg.get("context_window") else "—"
+            after.append(f"in {kfmt(inp)}  out {kfmt(out)}  window {window}")
+        if "cache" in fields:
+            cache = f"{usage['cached'] / inp:.0%}" if inp else "—"
+            after.append(f"cache {cache}")
     # Use only the parent's model-call time and output, not worker usage or session wall time.
-    if (seconds := m.get("model_latency_s", 0)) > 0 and m["output_tokens"] > 0:
+    if "speed" in fields and (seconds := m.get("model_latency_s", 0)) > 0 and m["output_tokens"] > 0:
         after.append(f"{m['output_tokens'] / seconds:.1f} tok/s")
-    after.append(cost_text(agent, long=False, usage=totals))
-    return model_status(cfg), " · ".join(filter(None, after))
+    if totals is not None and "cost" in fields:
+        after.append(cost_text(agent, long=False, usage=totals))
+    return model_status(cfg) if "model" in fields else "", " · ".join(filter(None, after))
 
 
 def key_text(env: str) -> str:
@@ -1257,7 +1276,7 @@ class Interactive:
     message for its next step; Esc or Ctrl-C stops the turn; Ctrl-D quits when idle."""
 
     BUSY_OK = {"/help", "/status", "/usage", "/thinking", "/theme", "/skills", "/diff", "/copy", "/quit", "/vim",
-               "/mouse"}
+               "/mouse", "/statusbar"}
 
     def __init__(self, session_dir: Path, cwd: Path, *, console: Console | None = None,
                  pt_input: Any = None, pt_output: Any = None, first: str | None = None,
@@ -1278,6 +1297,10 @@ class Interactive:
             self.logc = tui.LogConsole(console, self.log)   # keeps every print, to draw the log again
         self.c = console or Console(highlight=False)
         settings = session.load_settings()
+        fields = settings.get("status_bar")
+        self.status_fields = (frozenset(key for key in STATUS_FIELDS if key in fields)
+                              if isinstance(fields, list) else DEFAULT_STATUS_FIELDS)
+        self._branch_cache: tuple[float, str] | None = None
         self.renderer = Renderer(self.c, thinking=str(settings.get("show_thinking", "titles")), draw_spinner=False,
                                  live=True, workdir=cwd, theme=settings.get("theme"))
         self.theme_setting = str(settings.get("theme") or "auto")
@@ -1465,8 +1488,25 @@ class Interactive:
         return context_share(self.agent)
 
     def footer_parts(self) -> tuple[str, float | None, str]:
-        head, tail = footer_parts(self.agent)
-        return head, self.context_level(), tail
+        fields = self.status_fields
+        model, tail = footer_parts(self.agent, fields)
+        directory = short_path(self.cwd) if "directory" in fields else ""
+        branch = self.footer_branch() if "branch" in fields else ""
+        level = self.context_level() if "context" in fields else None
+        return " · ".join(filter(None, (model, directory, branch))), level, tail
+
+    def footer_branch(self) -> str:
+        now = time.monotonic()
+        if self._branch_cache is None or now >= self._branch_cache[0]:
+            # Follow branch changes without running Git for every frame of the terminal UI.
+            try:
+                out = subprocess.run([*session.GIT, "symbolic-ref", "--short", "-q", "HEAD"], cwd=self.cwd,
+                                     capture_output=True, text=True, errors="replace", timeout=0.25)
+                branch = out.stdout.strip() if out.returncode == 0 else ""
+            except (OSError, subprocess.SubprocessError):
+                branch = ""
+            self._branch_cache = (now + 3, branch)
+        return self._branch_cache[1]
 
     def interrupt(self) -> None:
         if self.busy:
@@ -2466,6 +2506,15 @@ class Interactive:
             self.undo()
         elif cmd == "/help":
             self.help()
+        elif cmd == "/statusbar":
+            keys = list(STATUS_FIELDS)
+            checked = {i for i, key in enumerate(keys) if key in self.status_fields}
+            picked = self.select("Status bar", list(STATUS_FIELDS.values()), filterable=False, checked=checked,
+                                 subtitle="Choose what appears below the input.")
+            if picked is not None:
+                fields = [key for i, key in enumerate(keys) if i in picked]
+                session.save_setting("status_bar", fields)
+                self.status_fields = frozenset(fields)
         elif cmd == "/model":
             if not arg:
                 models = self.models()

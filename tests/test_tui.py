@@ -32,6 +32,15 @@ def test_select_moves_with_arrows_filters_by_typing_and_cancels():
     assert pick("\r", rows, initial=2) == 2
 
 
+def test_checklist_toggles_multiple_rows_and_can_save_an_empty_selection():
+    rows = [("one", "a"), ("two", "b"), ("three", "c")]
+    checked = {0}
+    assert pick(" \r", rows, checked=checked, filterable=False) == set()
+    assert pick("\x1b[B \x1b[B \r", rows, checked=checked, filterable=False) == {0, 1, 2}
+    assert pick(" \x1b", rows, checked=checked, filterable=False) is None
+    assert checked == {0}
+
+
 def test_pasted_text_and_images_become_placeholders_that_expand_when_sent(tmp_path):
     (tmp_path / "shot.png").write_bytes(PNG)
     app = ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput())

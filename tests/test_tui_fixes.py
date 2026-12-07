@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -384,6 +385,43 @@ def test_the_footer_keeps_the_cost_and_the_hint_before_the_bar_and_shell_mode_ha
         area.input_window.content, area.buffer.document, 0, lambda i: i, frags, 80, 1))
     assert plain(shown.fragments) == "! ls" and shown.source_to_display(3) == 4
     assert area.input_window.get_line_prefix(0, 0) == []                  # the ! is the mark: no "! " before it
+
+
+def test_statusbar_slash_picker_applies_saves_and_cancels_changes(tmp_path):
+    subprocess.run(["git", "init", "-q", "-b", "statusbar-test"], cwd=tmp_path, check=True)
+    srv, drv = started(tmp_path, [])
+    down = "\x1b[B"
+    try:
+        drv.app.context_estimate = (0.42, drv.app.agent.meta.get("last_context_tokens"))
+        assert "42% context" in plain(drv.app.prompt._footer())
+        drv.send("/statusb")
+        wait_until(lambda: any(row[0] == "/statusbar" for row in drv.app.prompt.menu), what="/statusbar completion")
+        drv.send("\r")
+        asked(drv, "Status bar")
+        wait_until(lambda: tui._questions and tui._questions[-1].is_running, what="status bar checklist")
+        control = tui._questions[-1].layout.current_window.content
+        opts = plain(control.text())
+        assert "[x] Model & effort" in opts and "[ ] Working directory" in opts
+        drv.send(" " + down + " " + down + " " + down + " \r")
+        back(drv)
+        fields = ["directory", "branch", "usage", "request", "cache", "speed", "cost"]
+        assert session.read_settings()["status_bar"] == fields
+        assert drv.app.footer_parts() == (f"{ui.short_path(tmp_path)} · statusbar-test", None, "")
+        assert "42% context" not in plain(drv.app.prompt._footer())
+
+        drv.send("/statusbar\r")
+        asked(drv, "Status bar")
+        drv.send(" \x1b")
+        back(drv)
+        assert session.read_settings()["status_bar"] == fields
+        assert drv.app.status_fields == frozenset(fields)
+
+        reopened = ui.Interactive(drv.app.dir, tmp_path, console=Console(file=io.StringIO()))
+        assert reopened.footer_parts() == drv.app.footer_parts()
+        assert not srv.requests
+    finally:
+        drv.quit()
+        srv.close()
 
 
 # ---- 10. Esc at once in a question ----------------------------------------------------------------------------------

@@ -1354,7 +1354,9 @@ class InputArea:
             for text in (cost if with_cost else []) + details:
                 right.append(("class:dim", ("   " if right else "") + text))
             right.append(("", "  "))
-            left: Fragments = [("class:dim", "  " + model)] + ([("", "   ")] + hint if with_hint else [])
+            left: Fragments = [("class:dim", "  " + model)] if model else []
+            if with_hint:
+                left += [("", "   " if model else "  ")] + hint
             return left, right, n, label
 
         layouts = [(True, True, True, box), (False, True, True, box)]
@@ -1510,19 +1512,26 @@ def _columns(app: Application[Any]) -> int:
 
 def select(title: str, rows: list[tuple[str, str]], *, style: Any, subtitle: str = "", initial: int = 0,
            filterable: bool = True, input: Any = None, output: Any = None, log: ScreenLog | None = None,
-           typed: tuple[str, str] | None = None, actions: dict[str, str] | None = None, keys: str = "") -> Any:
+           typed: tuple[str, str] | None = None, actions: dict[str, str] | None = None, keys: str = "",
+           checked: set[int] | None = None) -> Any:
     """An arrow-key list: ↑/↓ move, Enter picks, Esc cancels, typing filters. Returns the picked row's index.
     *typed* ("Use “{}”", detail): what was typed is offered as a row of its own when no label is exactly it, and
     returned as a str when picked. *actions* {key: name}: a key that ends the question with (name, index of the
-    row it was on, or None); *keys* says them in the hint."""
+    row it was on, or None); *keys* says them in the hint. With *checked*, Space toggles a row and Enter returns
+    the checked indices instead. This mode does not offer a typed row."""
     state = {"at": max(0, min(initial, len(rows) - 1)), "filter": ""}
     extra = len(rows)                                        # the index of the typed row
+    marks = None if checked is None else checked.copy()
+    if marks is not None:
+        typed = None
 
     def offered() -> bool:
         q = state["filter"].strip()
         return bool(typed and q and q not in [label for label, _ in rows])
 
     def every() -> list[tuple[str, str]]:
+        if marks is not None:
+            return [(f"[{'x' if i in marks else ' '}] {label}", detail) for i, (label, detail) in enumerate(rows)]
         return rows + [(typed[0].format(state["filter"].strip()), typed[1])] if typed and offered() else rows
 
     def shown() -> list[int]:
@@ -1531,7 +1540,9 @@ def select(title: str, rows: list[tuple[str, str]], *, style: Any, subtitle: str
         return found + [extra] if offered() else found
 
     def body() -> Fragments:
-        hint = "↑↓ move · enter select · esc cancel" + (f" · {keys}" if keys else "")
+        hint = ("space toggle · enter save · esc cancel" if marks is not None else "↑↓ move · enter select · esc cancel")
+        if keys:
+            hint += f" · {keys}"
         if filterable:
             hint += f" · filter: {state['filter']}" if state["filter"] else " · type to filter"
         return picker_body(title, every(), shown(), int(state["at"]), _columns(app), subtitle=subtitle, hint=hint,
@@ -1554,9 +1565,19 @@ def select(title: str, rows: list[tuple[str, str]], *, style: Any, subtitle: str
 
     @kb.add("enter")
     def _(event: Any) -> None:
+        if marks is not None:
+            event.app.exit(result=marks)
+            return
         idx = shown()
         at = state["at"] if state["at"] in idx else (idx[0] if idx else None)
         event.app.exit(result=state["filter"].strip() if at == extra and offered() else at)
+
+    if marks is not None:
+        @kb.add("space")
+        def _(event: Any) -> None:
+            at = state["at"]
+            if at in shown():
+                marks.symmetric_difference_update({at})
 
     for key, name in (actions or {}).items():
         def act(event: Any, name: str = name) -> None:

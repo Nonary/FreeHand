@@ -387,14 +387,15 @@ See [Trust and permissions](usage.md#trust-and-permissions).
 | `web_theme` | `dark`, `light`, `system` | `dark` | the colours of `freehand web` and the desktop app |
 | `web_projects` | lists `added`, `hidden` | none | folders added to, and taken off, the page's projects |
 | `context_bar` | `percent`, `line`, `wide`, `block` | `percent` | the shape of the context bar in the footer |
-| `status_bar` | list of terminal footer fields | all except `directory` and `branch` | written by `/statusbar` |
+| `status_bar` | list of terminal footer fields | existing footer metrics | written by `/statusbar` |
 | `notify` | `bell`, `system`, `off` | `bell` | what happens when a turn longer than 30 seconds ends |
 | `session_titles` | `auto`, `off` | `auto` | `auto` names a session after its first exchange, with one small call to its model (low effort, not counted in its cost); `off` keeps the first line of your first message. A name you give is never replaced |
 
 In the terminal, `/statusbar` opens a checklist. Use ↑/↓ to move, Space to toggle, Enter to save, or Esc to cancel.
-The field names in `config.json` are `model`, `context`, `directory`, `branch`, `usage`, `request`, `cache`,
-`speed`, and `cost`. An empty list hides the metrics but keeps keyboard hints. Metrics appear when data is
-available and the terminal has room.
+The field names in `config.json` are `model`, `context`, `context_tokens`, `directory`, `branch`, `usage`,
+`request`, `cache`, `speed`, and `cost`. `context_tokens` shows the exact count without the limit or percentage.
+It is off by default, along with `directory` and `branch`. An empty list hides the metrics but keeps keyboard
+hints. Metrics appear when data is available and the terminal has room.
 
 ## A session's own `config.json`
 

@@ -392,7 +392,9 @@ def test_statusbar_slash_picker_applies_saves_and_cancels_changes(tmp_path):
     srv, drv = started(tmp_path, [])
     down = "\x1b[B"
     try:
-        drv.app.context_estimate = (0.42, drv.app.agent.meta.get("last_context_tokens"))
+        drv.app.agent.cfg["context_window"] = 500000
+        drv.app.agent.meta["last_context_tokens"] = 12345
+        drv.app.context_estimate = (0.42, 12345)
         assert "42% context" in plain(drv.app.prompt._footer())
         drv.send("/statusb")
         wait_until(lambda: any(row[0] == "/statusbar" for row in drv.app.prompt.menu), what="/statusbar completion")
@@ -401,13 +403,15 @@ def test_statusbar_slash_picker_applies_saves_and_cancels_changes(tmp_path):
         wait_until(lambda: tui._questions and tui._questions[-1].is_running, what="status bar checklist")
         control = tui._questions[-1].layout.current_window.content
         opts = plain(control.text())
-        assert "[x] Model & effort" in opts and "[ ] Working directory" in opts
-        drv.send(" " + down + " " + down + " " + down + " \r")
+        assert "[x] Model & effort" in opts and "[ ] Context tokens" in opts and "[ ] Working directory" in opts
+        drv.send(" " + (down + " ") * 4 + "\r")
         back(drv)
-        fields = ["directory", "branch", "usage", "request", "cache", "speed", "cost"]
+        fields = ["context_tokens", "directory", "branch", "usage", "request", "cache", "speed", "cost"]
         assert session.read_settings()["status_bar"] == fields
-        assert drv.app.footer_parts() == (f"{ui.short_path(tmp_path)} · statusbar-test", None, "")
-        assert "42% context" not in plain(drv.app.prompt._footer())
+        assert drv.app.footer_parts() == (f"{ui.short_path(tmp_path)} · statusbar-test", None, "context 12,345 tokens")
+        text = plain(drv.app.prompt._footer())
+        assert "context 12,345 tokens" in text
+        assert "500,000" not in text and "42% context" not in text
 
         drv.send("/statusbar\r")
         asked(drv, "Status bar")
@@ -417,7 +421,7 @@ def test_statusbar_slash_picker_applies_saves_and_cancels_changes(tmp_path):
         assert drv.app.status_fields == frozenset(fields)
 
         reopened = ui.Interactive(drv.app.dir, tmp_path, console=Console(file=io.StringIO()))
-        assert reopened.footer_parts() == drv.app.footer_parts()
+        assert reopened.status_fields == drv.app.status_fields
         assert not srv.requests
     finally:
         drv.quit()

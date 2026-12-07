@@ -234,6 +234,7 @@ def context_share(agent: Agent) -> float | None:
 STATUS_FIELDS = {
     "model": ("Model & effort", "model, reasoning effort and processing tier"),
     "context": ("Context used", "percentage of the context window in use"),
+    "context_tokens": ("Context tokens", "number of tokens currently in context"),
     "directory": ("Working directory", "folder this session is running in"),
     "branch": ("Git branch", "current branch, when on one"),
     "usage": ("Session token totals", "input and output across the session"),
@@ -242,14 +243,16 @@ STATUS_FIELDS = {
     "speed": ("Output speed", "model output tokens per second"),
     "cost": ("Session cost", "total cost or an estimate at API prices"),
 }
-DEFAULT_STATUS_FIELDS = frozenset(STATUS_FIELDS) - {"directory", "branch"}
+DEFAULT_STATUS_FIELDS = frozenset(STATUS_FIELDS) - {"context_tokens", "directory", "branch"}
 
 
 def footer_parts(agent: Agent, fields: frozenset[str] = DEFAULT_STATUS_FIELDS) -> tuple[str, str]:
     """Show parent performance alongside the combined usage totals."""
     m, cfg = agent.meta, agent.cfg
     totals = agent.session_usage() if fields & {"usage", "cost"} else None
-    after = [token_totals(totals)] if totals is not None and "usage" in fields else []
+    after = [f"context {m['last_context_tokens']:,} tokens"] if "context_tokens" in fields else []
+    if totals is not None and "usage" in fields:
+        after.append(token_totals(totals))
     if usage := m.get("last_usage"):
         inp, out = usage["input"], usage["output"]
         if "request" in fields:

@@ -1340,6 +1340,7 @@ class InputArea:
         cost = [t for t in pieces if "$" in t]
         box = [t for t in pieces if "$" not in t]
         totals = [t for t in box if t.startswith("total ")]
+        context_tokens = [t for t in box if t.startswith("context ")]
         performance = [t for t in box if t.startswith("cache ") or t.endswith(" tok/s")]
         size = lambda frags: sum(get_cwidth(t) for _, t in frags)            # noqa: E731
         nominal = meter.bar_width(width, self.bar_kind) if level is not None and self.bar_kind != "percent" else 0
@@ -1360,6 +1361,9 @@ class InputArea:
             return left, right, n, label
 
         layouts = [(True, True, True, box), (False, True, True, box)]
+        if context_tokens:
+            layouts.extend(((False, True, True, context_tokens + totals), (False, True, True, context_tokens),
+                            (False, True, flash, context_tokens), (False, False, flash, context_tokens)))
         if performance:
             metrics = ["  ".join(performance)]
             compact = totals + metrics

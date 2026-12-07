@@ -383,9 +383,9 @@ then goes with the command's output, as before. `"mid_turn_steering": false` in 
 
 ### Optional fixed-threshold context compaction
 
-In the terminal, `/compact` asks the current model which older context to keep verbatim, shorten, or drop.
-It does not send a new chat message or change whether compaction is automatic. It protects recent messages,
-archives the original transcript, and can be stopped with Esc.
+In the terminal, `/compact` starts a turn asking the current model to edit its own transcript, the same way
+it prunes context on its own. It does not add a new user message or change the automatic setting. A shrinking
+edit is archived and gets the usual context-edit display with estimated token savings. Press Esc to stop the turn.
 
 Use `/autocompact 100000` to enable the same pruning automatically when context exceeds 100,000 tokens.
 `/autocompact` shows the effective threshold. Use `/autocompact on` or `/autocompact off` to toggle it without

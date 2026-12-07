@@ -310,8 +310,8 @@ or add this object to `~/.freehand/config.json` for new sessions:
 |---|---|---|
 | `enabled` | `false` | trigger model-directed pruning automatically; `false` leaves the trigger off |
 | `threshold_tokens` | `null` | fixed absolute token threshold; `null` uses the model window minus reserve |
-| `reserve_tokens` | `16384` | headroom below the model's context window, not the output length of the edit plan |
-| `keep_recent_tokens` | `20000` | recent tokens kept verbatim, rounded to safe message boundaries |
+| `reserve_tokens` | `16384` | headroom below the model's context window, not a budget for the edit itself |
+| `keep_recent_tokens` | `20000` | approximate number of recent tokens the model is asked to keep verbatim |
 | `model_overrides` | `{}` | token-budget overrides keyed by exact `provider/model` |
 
 When a context window is known, the effective threshold is the smaller of `threshold_tokens` and
@@ -321,22 +321,17 @@ successful request's token usage plus estimates for subsequent messages is prefe
 switch, Freehand falls back to approximate character-based counting. This is not a precise tokenizer or a
 hard upper bound, especially for images and non-English text. Use enough headroom for your workload.
 
-Both automatic compaction and `/compact` ask the current model what to keep, shorten into a checkpoint, or
-remove. Unlike a rolling summary, this can leave useful older messages verbatim and remove obsolete sections
-elsewhere. The latest user request and recent messages are protected. Retained sections stay in their original
-order and native API format, and tool calls stay with their results. The planning request has no tools or live
-steering; messages typed during it remain queued for the task. It does not switch models or use a provider's
-native compact endpoint.
+Both automatic compaction and `/compact` ask the current model to edit its own `transcript.json` through
+its normal tools, just as it would if it chose to prune context on its own. The model decides what to keep,
+shorten, or drop; the keep-recent budget is guidance, not a hard retention boundary. Freehand loads the edit
+through the usual transcript-edit path and displays the estimated before and after token counts and percentage
+change. A shrinking edit made in response to a compaction request is archived under
+`<session>/log/outputs/compaction-*.json`. Conversation history in the interface is retained.
 
-Compaction can **lose detail** and incurs additional model usage, included in normal totals and marked as
-`compaction` in the model-call journal. The model sees text previews instead of images or thinking blocks;
-large sections and tool results can be clipped. Invalid, refused, incomplete, non-shrinking or cancelled edits
-leave the original context untouched. With automatic compaction enabled, a context-overflow error can trigger
-one compaction and retry. History with no safely editable sections can still overflow.
-
-Before replacement, the entire original transcript is archived under
-`<session>/log/outputs/compaction-*.json`. Conversation history in the interface is retained. The model can
-still edit the pruned `transcript.json` on its own. Turning off automatic compaction does not undo earlier edits.
+Automatic compaction adds a request to a normal model turn, then asks the model to continue the active task.
+`/compact` starts a turn just for the edit. Neither runs a separate summarization request or switches models.
+If the context is already too large to send, use `/context` to edit it yourself, switch to a model with a larger
+window, or start a new session. Turning off the automatic trigger does not undo earlier edits.
 
 For different models, for example:
 

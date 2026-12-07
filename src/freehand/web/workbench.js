@@ -1239,7 +1239,8 @@
             "上下文中的 tokens。留空：窗口减去预留空间"), unit(threshold, "tokens")),
           card(tr("Headroom", "预留空间"), tr("Kept free for the model's reply", "为模型回复预留"),
             unit(reserve, "tokens")),
-          card(tr("Keep recent", "保留最近"), tr("The newest messages, kept word for word", "最新消息原样保留"),
+          card(tr("Keep recent", "保留最近"),
+            tr("How much recent context the model should keep verbatim", "建议模型原样保留的最近上下文量"),
             unit(recent, "tokens")),
           disclosure(tr("Per-model overrides", "按模型覆盖"), overrides.wrap));
         tuning.hidden = !enabled;
@@ -1271,7 +1272,7 @@
           ...(sid ? [card(tr("Apply to", "应用于"), "", target)] : []),
           tuning,
           actions("", save),
-          text(tr("Compaction can lose detail and costs tokens of its own. The threshold is capped at the window "
+          text(tr("Editing context can lose detail and uses model tokens. The threshold is capped at the window "
             + "minus the headroom.", "压缩可能丢失细节，并产生额外用量。超过“窗口减预留”的阈值会被截到该值。")));
       };
       draw();

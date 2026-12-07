@@ -2056,13 +2056,17 @@ class Interactive:
 
         def work() -> None:
             try:
-                self.agent.compact_now()
+                status, summary = self.agent.compact_now()
+                if status not in ("replied", "done"):
+                    self.say(summary, "dim" if status == "no_context" else "err")
             except Cancelled:
+                self.agent.interrupted()
                 self.say("Context compaction cancelled.", "dim")
             except (SessionBusy, OSError, RuntimeError, ValueError) as exc:
                 self.say(f"Could not compact context: {exc}", "err")
             finally:
-                self.wait_stage(cut=True)
+                self.wait_stage(cut=self.stopping)
+                self.renderer.settle()
                 with self.queue_lock:
                     self.return_pending()
                     self.renderer.spinner.stop()
@@ -2127,7 +2131,7 @@ class Interactive:
         threshold = f"{limit:,} tokens" if limit is not None else "unset (no known model window)"
         state = "on" if opts["enabled"] else "off"
         self.say(f"Auto-compaction: {state} · effective threshold: {threshold} · reserve: {opts['reserve_tokens']:,} "
-                 f"· keep recent: {opts['keep_recent_tokens']:,} tokens")
+                 f"· keep-recent target: {opts['keep_recent_tokens']:,} tokens")
         if not arg:
             self.say("/autocompact N (set threshold and enable) · on|off · threshold N|auto · reserve N · keep N",
                      "dim")

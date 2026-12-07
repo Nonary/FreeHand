@@ -1,4 +1,4 @@
-"""Terminal commands use the session's compactor without starting a chat turn."""
+"""Terminal commands request edits through the model’s normal turn."""
 from __future__ import annotations
 
 import io
@@ -11,7 +11,7 @@ from rich.console import Console
 from fakes import FakeResponses, say
 from freehand import session, ui
 from freehand.runtime import agent as runtime
-from test_compaction import CHECKPOINT, history
+from test_compaction import history, prune
 
 
 def terminal(cwd, **settings):
@@ -24,7 +24,7 @@ def terminal(cwd, **settings):
 
 def test_manual_compaction_with_auto_off(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
-    srv = FakeResponses([[say(CHECKPOINT)]])
+    srv = FakeResponses([prune, [say("Trimmed older detail.")]])
     try:
         app, output = terminal(tmp_path, api_base=srv.url, context_window=100_000,
                                compaction={"enabled": False, "keep_recent_tokens": 200, "threshold_tokens": 90_000})
@@ -35,15 +35,16 @@ def test_manual_compaction_with_auto_off(tmp_path, monkeypatch):
         app.handle("/compact")
         app.worker.join(5)
         assert not app.busy
-        assert len(srv.requests) == 1 and not srv.requests[0].get("tools")
-        assert app.agent.meta["turn"] == 0
+        assert len(srv.requests) == 2 and srv.requests[0]["tools"]
+        assert "The user requested /compact" in str(srv.requests[0]["input"])
         active = json.loads((app.dir / "transcript.json").read_text())["items"]
-        assert len(active) == 2 and "checkpoint" in str(active[0]) and active[1] == original[-1]
+        assert active[:2] == [original[0], original[2]]
         archive, = app.agent.out_dir.glob("compaction-*.json")
-        assert json.loads(archive.read_text())["items"] == original
+        assert json.loads(archive.read_text())["items"][:len(original)] == original
         assert not session.read_settings()["compaction"]["enabled"]
         assert not app.agent.cfg["compaction"]["enabled"]
-        assert "Context compacted:" in output.getvalue()
+        assert "The model edited its own context" in output.getvalue()
+        assert "tokens (-" in output.getvalue()
     finally:
         srv.close()
 
@@ -52,7 +53,7 @@ def test_compact_empty_session_then_cancel_busy_compaction(tmp_path, monkeypatch
     app, output = terminal(tmp_path)
     app.handle("/compact")
     app.worker.join(5)
-    assert "no older context can be safely pruned" in output.getvalue()
+    assert "There is no context to compact yet." in output.getvalue()
     assert not app.busy
 
     started = threading.Event()

@@ -754,7 +754,7 @@ class Agent:
         self.trace = _trace.Trace(trace_dir or _trace.trace_dir(root))
         self._req: int | None = None                    # the request being sent in this attempt (trace number)
         self._summary = ""                              # the reasoning summary part being streamed
-        self._compacting = False
+        self._compaction_request: str | None = None
         self._auto_compact_attempt: tuple[Any, ...] | None = None
         self._summary_request: Any = None
         self.request_ends: list[int] = []               # message counts of the last requests (Claude cache points)
@@ -902,8 +902,6 @@ class Agent:
 
     def _on_stream(self, kind: str, data: dict[str, Any]) -> None:
         self._check_cancel()
-        if self._compacting:
-            return
         if kind == "response.reasoning_summary_text.delta":
             self._summary += str(data.get("delta") or "")
         elif kind == "response.reasoning_summary_part.done" and self._summary:
@@ -1066,6 +1064,13 @@ class Agent:
             return
         before = self.saved_len
         old = self.items[:before]
+        archive = {}
+        if (when == "mid-turn" and self._compaction_request
+                and _compaction.estimate(items) < _compaction.estimate(old)):
+            path = self.out_dir / f"compaction-{self.meta['turn']:04d}-{uuid.uuid4().hex[:8]}.json"
+            write_json(path, {"items": old})
+            archive = {"archive": str(path), "reason": self._compaction_request}
+            self._compaction_request = None
         self.trace.edit(self.meta["turn"], when, old, items)
         self.items = items + tail
         self.transcript_sha = sha(raw)
@@ -1082,7 +1087,7 @@ class Agent:
         viewed = viewed_images(old, items) if when != "between turns" else None
         self.journal("transcript_edit", when=when, items_before=before, items_after=len(items), tail=len(tail),
                      bytes_before=self.saved_bytes, bytes_after=len(raw), tokens_before=t0 or None, tokens_after_est=t1,
-                     images_before=i0, images_after=i1, viewed=viewed)
+                     images_before=i0, images_after=i1, viewed=viewed, **archive)
         self.observe("transcript_edit", when=when, before=before, after=len(items), bytes_before=self.saved_bytes,
                      bytes_after=len(raw), tokens_before=t0 or None, tokens_after_est=t1, images_before=i0,
                      images_after=i1, viewed=viewed)
@@ -1434,124 +1439,58 @@ class Agent:
         self.context_est = None
         m["model_latency_s"] = round(m["model_latency_s"] + float(resp.get("_latency_s") or 0), 1)
         self.journal("model_call", request=self._req, model=resp.get("model"), request_model=priced,
-                     **({"purpose": "compaction"} if self._compacting else {}),
                      status=resp.get("status"), input_tokens=inp, cached_tokens=cached,
                      cache_write_tokens=written,
                      output_tokens=out, reasoning_tokens=reasoning, cost_usd=round(cost, 6) if has_cost else None,
                      latency_s=round(float(resp.get("_latency_s") or 0), 1), incomplete=resp.get("incomplete_details"))
 
-    def compaction_event(self, kind: str, **fields: Any) -> None:
-        self.journal(kind, **fields)
-        self.observe(kind, **fields)
-
-    def compact_now(self) -> bool:
-        """Ask the model to prune context without changing the automatic setting."""
+    def compact_now(self) -> tuple[str, str]:
+        """Ask for a normal model turn devoted to editing its own transcript."""
         with self._session_lock():
             self._check_cancel()
             self.sync()
             self.load_transcript_if_edited(when="between turns")
-            return self.compact_context(manual=True)
+            if not self.items:
+                return "no_context", "There is no context to compact yet."
+            self.flush_notes()
+            self.request_compaction("manual", _compaction.context_tokens(self), _compaction.settings(self.cfg))
+            return self.run_interactive(manual_compact=True)
 
-    def compact_context(self, *, force: bool = False, manual: bool = False) -> bool:
+    def request_compaction(self, reason: str, before: int, opts: dict[str, Any], limit: int | None = None) -> None:
+        intro = "The user requested /compact." if reason == "manual" else "Auto-compaction triggered."
+        request = (f"[harness] {intro} Use bash now to edit your own {self.h / 'transcript.json'} "
+                   "the same way you normally save context. Remove or shorten material that is no longer useful; "
+                   "keep active requests, instructions, and important details. Keep tool calls and their results "
+                   "together. Aim to preserve roughly the latest "
+                   f"{opts['keep_recent_tokens']:,} tokens verbatim where practical. ")
+        if limit is not None:
+            request += (f"The context is about {before:,} tokens; aim below {limit:,} "
+                        "if you can without losing key facts. ")
+        request += ("Only edit the transcript for this request, then briefly report what you did or why you skipped it."
+                    if reason == "manual" else "After the edit, continue the active task as normal.")
+        request += " This is a one-time request, not an instruction for later turns."
+        self._compaction_request = reason
+        self.append_note(request)
+        # The model edits the same version it sees, including any new user messages already delivered for this call.
+        self.save_transcript()
+        self.journal("compaction_prompt", reason=reason, tokens_before=before, threshold=limit)
+
+    def maybe_request_compaction(self) -> bool:
         opts = _compaction.settings(self.cfg)
-        if not (manual or opts["enabled"]):
+        limit = _compaction.threshold(self.cfg, opts)
+        if not opts["enabled"] or limit is None:
             self._auto_compact_attempt = None
             return False
         before = _compaction.context_tokens(self)
-        limit = _compaction.threshold(self.cfg, opts)
-        auto = not (force or manual)
+        if before <= limit:
+            self._auto_compact_attempt = None
+            return False
         key = (self.provider.name, self.cfg.get("model"), limit, opts["keep_recent_tokens"])
-        if auto:
-            if limit is None or before <= limit:
-                self._auto_compact_attempt = None
-                return False
-            # Don't pay for another edit at each tool step if the context couldn't get below the threshold.
-            last = self._auto_compact_attempt
-            if last and last[:-1] == key and before < last[-1] + min(8192, max(1024, limit // 10)):
-                return False
-        spans = _compaction.sections(self.items, opts["keep_recent_tokens"])
-        if not any(editable for _, _, editable in spans):
-            if manual:
-                self.compaction_event("compaction_failed", error="no older context can be safely pruned")
+        last = self._auto_compact_attempt
+        if last and last[:-1] == key and before < last[-1] + min(8192, max(1024, limit // 10)):
             return False
-        reason = "manual" if manual else "overflow" if force else "threshold"
-        # Aim below the trigger so ordinary work can continue before the next compaction.
-        target = max(1, before - limit + min(8192, limit // 10)) if limit is not None and not manual else None
-        self._check_cancel()
-        original, original_cfg = self.items, self.cfg
-        last_context, context_est = self.meta["last_context_tokens"], self.context_est
-        original_sha = self.transcript_sha
-        self.observe("compaction_start", tokens_before=before, reason=reason)
-        if auto:
-            self._auto_compact_attempt = (*key, before)
-        try:
-            self._compacting = True
-            request = self._summary_request = _compaction.SummaryRequest(self)
-            previews = [_compaction.serialize(original[start:end], self.provider) for start, end, _ in spans]
-            sizes = [_compaction.estimate(original[start:end]) for start, end, _ in spans]
-            output_cap = int(original_cfg.get("max_output_tokens") or 16384)
-            window = original_cfg.get("context_window")
-            for preview_limit in (8000, 4000, 2000, 1000, 500, 250, 128):
-                content = _compaction.prompt(spans, sizes, target, previews, preview_limit)
-                request.items = [self.provider.user([{"type": "input_text", "text": content}])]
-                cap = output_cap
-                if window:
-                    cap = min(cap, int(window) - _compaction.estimate(request.items)
-                              - _compaction.estimate(request.prompt) - 1024)
-                if cap >= min(output_cap, 2048) or not window:
-                    break
-            if cap < 256:
-                raise ValueError("not enough context space to plan an edit")
-            extra = dict(original_cfg.get("request_extra") or {})
-            for key_name in ("tools", "tool_choice", "parallel_tool_calls", "messages", "input", "system",
-                             "instructions", "max_tokens", "max_completion_tokens", "max_output_tokens",
-                             "response_format", "text"):
-                extra.pop(key_name, None)
-            request.cfg = {**original_cfg, "max_output_tokens": cap, "mid_turn_steering": "off",
-                           "parallel_tool_calls": True, "request_extra": extra}
-            resp = self.call_model()
-            self.account(resp)
-            _, calls, reply = self.provider.digest(resp, False)
-            if (resp.get("status") != "completed" or calls or not reply.strip()
-                    or resp.get("refusal") or resp.get("stop_reason") == "refusal"
-                    or any(p.get("type") == "refusal" for item in resp.get("output") or []
-                           if isinstance(item, dict) for p in item.get("content") or []
-                           if isinstance(p, dict))):
-                raise ValueError("the edit plan was empty, incomplete, refused, or contained tool calls")
-            replacement = _compaction.apply_edits(original, spans, self.provider, reply)
-        except Cancelled:
-            raise
-        except (ModelError, _auth.NeedLogin, ValueError, OSError) as exc:
-            # Keep the error out of model context; the person's original history remains authoritative.
-            error = self.failure_text(exc) if isinstance(exc, ModelError) else str(exc)
-            self.compaction_event("compaction_failed", error=error)
-            return False
-        finally:
-            self._compacting = False
-            self._summary_request = None
-            self.meta["last_context_tokens"], self.context_est = last_context, context_est
-            self.save_meta()
-        self._check_cancel()
-        # A concurrent transcript edit must win over the plan for the old version.
-        self.load_transcript_if_edited()
-        if self.transcript_sha != original_sha:
-            self.compaction_event("compaction_failed", error="the transcript changed while planning; kept the edit")
-            return False
-        archive = self.out_dir / f"compaction-{self.meta['turn']:04d}-{uuid.uuid4().hex[:8]}.json"
-        write_json(archive, {"items": original})
-        self.trace.edit(self.meta["turn"], "compaction", original, replacement)
-        self.items = replacement
-        self.request_ends = []
-        self.meta.pop("compaction_usage", None)
-        self.context_est = _compaction.context_tokens(self)
-        if auto:
-            self._auto_compact_attempt = (*key, self.context_est) if self.context_est > limit else None
-        self.edited_pending = True
-        self.save_transcript()
-        self.save_meta()
-        self.compaction_event("compaction", tokens_before=before, estimated_tokens_after=self.context_est,
-                              old_items=len(original), new_items=len(replacement), archive=str(archive),
-                              reason=reason)
+        self._auto_compact_attempt = (*key, before)
+        self.request_compaction("threshold", before, opts, limit)
         return True
 
     # ---- tools ------------------------------------------------------------------------------------------------------ #
@@ -1754,15 +1693,18 @@ class Agent:
             self.flush_notes()
             self.items.append(self.provider.user([{"type": "input_text", "text": text}, *(images or [])]))
             self.journal("user", text=text, images=len(images or []))
-            self.meta["status"] = "running"
             self.save_transcript()
-            status, summary = self.run_turn(interactive=True)
-            self.meta["status"] = "idle" if status in ("replied", "done") else status
-            self.meta["finish_summary"] = None if status in ("replied", "done") else summary
-            if status == "error":
-                self.journal("turn_end", status=status, summary=summary)
-            self.save_meta()
-            return status, summary
+            return self.run_interactive()
+
+    def run_interactive(self, *, manual_compact: bool = False) -> tuple[str, str]:
+        self.meta["status"] = "running"
+        status, summary = self.run_turn(interactive=True, manual_compact=manual_compact)
+        self.meta["status"] = "idle" if status in ("replied", "done") else status
+        self.meta["finish_summary"] = None if status in ("replied", "done") else summary
+        if status == "error":
+            self.journal("turn_end", status=status, summary=summary)
+        self.save_meta()
+        return status, summary
 
     def interrupted(self) -> None:
         """The person stopped the turn. Close tool calls left without a result so the transcript stays valid."""
@@ -1775,12 +1717,17 @@ class Agent:
         self.save_transcript()
         self.save_meta()
 
-    def run_turn(self, interactive: bool = False) -> tuple[str, str]:
+    def run_turn(self, interactive: bool = False, *, manual_compact: bool = False) -> tuple[str, str]:
         """Call the model and run its tools until the turn ends; returns (status, summary). A turn ends when the model
         replies without a tool call (summary = the reply; status "done" headless, "replied" interactive) or a stop
         condition is reached."""
-        if self._worker_id is not None or self.cfg.get("subagents") is not True:
-            return self._run_turn(interactive)
+        if not manual_compact:
+            self._compaction_request = None
+        if manual_compact or self._worker_id is not None or self.cfg.get("subagents") is not True:
+            try:
+                return self._run_turn(interactive, manual_compact=manual_compact)
+            finally:
+                self._compaction_request = None
         pool = self._workers = _subagents.Workers(self.cfg["max_subagent_threads"], self._new_worker,
                                                  self._check_cancel, Cancelled, self._user_pending, self._prior_cost)
         try:
@@ -1799,6 +1746,7 @@ class Agent:
                     }
                     self.meta["subagent_cost_usd"] = round(self.meta.get("subagent_cost_usd", 0) + usage["cost_usd"], 6)
                     self._workers = None
+                    self._compaction_request = None
 
     def session_usage(self) -> dict[str, Any]:
         """Usage from the parent and its workers, without changing either agent's local accounting."""
@@ -1828,12 +1776,12 @@ class Agent:
         total = self._workers.total_cost() if self._workers is not None else self._prior_cost()
         return total >= float(limit)
 
-    def _run_turn(self, interactive: bool) -> tuple[str, str]:
+    def _run_turn(self, interactive: bool, *, manual_compact: bool = False) -> tuple[str, str]:
         # Keep session-wide turn numbers while giving each run its own loop budget.
         start_turn = self.meta["turn"]
         empty_replies = 0
         progress = _progress.Reminder() if self.cfg.get("progress_updates") is True else None
-        overflow_compacted = False
+        prompted = manual_compact
         while True:
             m = self.meta
             if m["turn"] - start_turn >= int(self.cfg.get("max_turns") or 10**9):
@@ -1854,10 +1802,8 @@ class Agent:
                     self.items.append(self.provider.user([{"type": "input_text", "text": text}]))
                     self.journal("subagent_mail", updates=updates)
             m["turn"] += 1
-            if not overflow_compacted:
-                self.compact_context()
-            if self._cost_limit_reached():
-                return "stopped_max_cost", f"max_cost_usd={self.cfg.get('max_cost_usd')} reached"
+            if not prompted:
+                prompted = self.maybe_request_compaction()
             if progress is not None:
                 note = progress.note()
                 if note:
@@ -1872,13 +1818,6 @@ class Agent:
                 # An effort validation error cannot be repaired by rewriting the conversation or dropping thinking.
                 if exc.status == 400 and re.search(r"\beffort\b|\breasoning_effort\b", exc.body, re.I):
                     return "error", self.failure_text(exc)
-                if _compaction.settings(self.cfg)["enabled"] and _compaction.overflow(exc):
-                    if not overflow_compacted and self.compact_context(force=True):
-                        overflow_compacted = True
-                        continue
-                    window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
-                    return "context_full", (f"the context no longer fits the model's window{window} tokens "
-                                            f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
                 last_good = self.state_dir / "transcript.last_good.json"
                 if self.edited_pending and exc.rejects_transcript_edit() and last_good.is_file():
                     self.items = json.loads(last_good.read_text(encoding="utf-8"))["items"]
@@ -1918,10 +1857,7 @@ class Agent:
                 if exc.code == USAGE_LIMIT_CODE:
                     return "stopped_usage_limit", ("Usage limit reached on your ChatGPT plan (or on Freehand's share "
                                                    f"of it). Manage usage: {_auth.USAGE_URL}")
-                if exc.code == "context_length_exceeded" or re.search(
-                        r"context (length|window)|maximum context|prompt is too long|input token count.*exceeds|"
-                        r"exceeded the model's context size",
-                        exc.body, re.I):
+                if _compaction.overflow(exc):
                     window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
                     return "context_full", (f"the context no longer fits the model's window{window} tokens "
                                             f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
@@ -1932,7 +1868,6 @@ class Agent:
             if resp.get("_steered"):
                 self.steered(list(resp["_steered"]))
             self.account(resp)
-            overflow_compacted = False
             if checkpoint is not None:
                 self.meta["compaction_usage"] = {**checkpoint, "tokens": m["last_context_tokens"]}
             refused = self.handle_refusal(resp)
